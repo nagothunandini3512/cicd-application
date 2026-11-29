@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Check, LogOut, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -17,8 +17,12 @@ export const SubscribePage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    refreshSession();
+  }, [refreshSession]);
+
   const idempotencyKey = useMemo(() => {
-    if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
       return `sub-${crypto.randomUUID()}`;
     }
     return `sub-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -36,8 +40,24 @@ export const SubscribePage: React.FC = () => {
         }),
       });
       await refreshSession();
-      navigate(`/provisioning/${res.provisioning_task_id}`, { replace: true });
+      if (res.status === 'ACTIVE') {
+        navigate('/pipelines', { replace: true });
+      } else if (res.provisioning_task_id) {
+        navigate(`/provisioning/${res.provisioning_task_id}`, { replace: true });
+      }
     } catch (err: any) {
+      if (err?.status === 409) {
+        const me = await refreshSession();
+        const existing = me?.subscription;
+        if (existing?.status === 'ACTIVE') {
+          navigate('/pipelines', { replace: true });
+          return;
+        }
+        if (existing?.latest_task_id && existing.status !== 'FAILED') {
+          navigate(`/provisioning/${existing.latest_task_id}`, { replace: true });
+          return;
+        }
+      }
       setError(
         err?.detail ||
           err?.message ||
@@ -85,6 +105,21 @@ export const SubscribePage: React.FC = () => {
               Activating your subscription triggers automated Ansible infrastructure provisioning on the provider infrastructure for <span className="text-white font-medium">{user?.organization}</span>. Zero server IPs or tool credentials are needed from you.
             </p>
           </div>
+
+          {subscription?.status === 'ACTIVE' && (
+            <div className="p-4 rounded-lg border border-emerald-700/50 bg-emerald-950/30 flex items-center justify-between gap-4">
+              <div className="text-xs text-emerald-200">
+                Workspace <span className="font-mono">{subscription.id}</span> is already <strong>ACTIVE</strong>.
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/pipelines', { replace: true })}
+                className="px-3.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
+              >
+                Open Workspace
+              </button>
+            </div>
+          )}
 
           {subscription?.latest_task_id && subscription.status !== 'ACTIVE' && (
             <div className="p-4 rounded-lg border border-amber-700/50 bg-amber-950/30 flex items-center justify-between gap-4">

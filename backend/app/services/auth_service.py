@@ -38,7 +38,7 @@ def compute_redirect_target(sub_summary: Optional[SubscriptionSummary]) -> str:
     if not sub_summary:
         return "/subscribe"
     if sub_summary.status == "ACTIVE":
-        return "/workspace"
+        return "/pipelines"
     if sub_summary.status in ("PROVISIONING", "PENDING", "FAILED") and sub_summary.latest_task_id:
         return f"/provisioning/{sub_summary.latest_task_id}"
     return "/subscribe"

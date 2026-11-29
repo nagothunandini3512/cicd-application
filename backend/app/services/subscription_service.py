@@ -93,26 +93,65 @@ def create_subscription_and_enqueue(
         sanitized_logs=f"[{datetime.now(timezone.utc).isoformat()}] Subscription {sub.id} created. Queued Ansible provisioning task.\n",
     )
     db.add(sub)
-    db.add(task)
-    db.add(
-        AuditLog(
-            subscription_id=sub.id,
-            user_id=user.id,
-            actor=user.username,
-            category="Subscription",
-            action="Initiated CI/CD SaaS subscription provisioning",
-            target=sub.id,
-            outcome="Allowed",
-            details=f"Plan={req.plan}, Namespace={namespace}",
-        )
-    )
     try:
+        db.flush()
+        db.add(task)
+        db.add(
+            AuditLog(
+                subscription_id=sub.id,
+                user_id=user.id,
+                actor=user.username,
+                category="Subscription",
+                action="Initiated CI/CD SaaS subscription provisioning",
+                target=sub.id,
+                outcome="Allowed",
+                details=f"Plan={req.plan}, Namespace={namespace}",
+            )
+        )
         db.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
+        if req.idempotency_key:
+            raced_idem = (
+                db.query(Subscription)
+                .filter(
+                    Subscription.user_id == user.id,
+                    Subscription.idempotency_key == req.idempotency_key,
+                )
+                .first()
+            )
+            if raced_idem:
+                raced_task = (
+                    db.query(ProvisioningTask)
+                    .filter(ProvisioningTask.subscription_id == raced_idem.id)
+                    .order_by(ProvisioningTask.created_at.desc())
+                    .first()
+                )
+                return SubscribeResponse(
+                    subscription_id=raced_idem.id,
+                    provisioning_task_id=raced_task.id if raced_task else "",
+                    status=raced_idem.status,
+                    namespace=raced_idem.namespace,
+                )
+
+        raced_existing = (
+            db.query(Subscription)
+            .filter(
+                Subscription.user_id == user.id,
+                Subscription.status.in_(["PENDING", "PROVISIONING", "ACTIVE"]),
+            )
+            .first()
+        )
+        if raced_existing:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Customer already has a {raced_existing.status} subscription ({raced_existing.id}).",
+            )
+
+        orig_msg = str(getattr(exc, "orig", exc)).splitlines()[0][:240]
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A subscription already exists or is currently provisioning for this account.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unable to create subscription record: {orig_msg}",
         )
 
     try:
