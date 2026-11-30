@@ -15,6 +15,8 @@ controller:
     - pipeline-stage-view
     - config-file-provider
     - maven-plugin
+    - github-branch-source
+    - timestamper
   additionalExistingSecrets:
 {% for key in ['sonar','hook','nexus','robot','harbor'] %}
     - name: ci-integrations

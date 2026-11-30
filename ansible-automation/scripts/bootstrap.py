@@ -71,7 +71,7 @@ def upsert_secret(ns, name, data):
 
 
 def password():
-    return secrets.token_urlsafe(32) + "aA7"
+    return secrets.token_urlsafe(32) + "aA7@$"
 
 
 def prepare():
@@ -170,7 +170,10 @@ class Api:
                     f"Harbor {method} {path}: HTTP 403 ({reason}). Request ID: {request_id}"
                 )
         if r.status_code not in ok:
-            raise RuntimeError(f"{method} {path.split('?')[0]} returned HTTP {r.status_code}")
+            raise RuntimeError(
+               f"{method} {path.split('?')[0]} "
+                f"returned HTTP {r.status_code}: {r.text}"
+            )   
         return r
 
 

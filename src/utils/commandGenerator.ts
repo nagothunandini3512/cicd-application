@@ -216,6 +216,7 @@ export function getInlineCommand(
         PROJECT_KEY: c.projectKey?.trim() || '<projectKey>',
         TIMEOUT: c.qualityGateTimeout || '5m',
         NO_FAIL_FLAG: c.failOnQualityGateError === false ? '--no-fail' : '',
+        ABORT_PIPELINE: c.failOnQualityGateError === false ? 'false' : 'true',
       });
 
     case 'SASTScan':

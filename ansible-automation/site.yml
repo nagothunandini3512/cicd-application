@@ -1,6 +1,7 @@
 - name: Provision dedicated CI/CD stack (CNPG, SonarQube, Nexus, Harbor, Argo CD, Jenkins)
   hosts: "{{ target_hosts | default('k8s_control') }}"
   gather_facts: false
+  become: yes
   vars_files:
     - config.yml
   vars:
@@ -59,7 +60,7 @@
 
     - name: Prepare isolated tenant namespaces and bootstrap Secrets
       ansible.builtin.command:
-        argv: ["{{ ansible_playbook_python | default('python3') }}", "{{ remote_bootstrap_script }}", prepare]
+        argv: ["{{ ansible_python_interpreter | default('python3') }}", "{{ remote_bootstrap_script }}", prepare]
 
     - name: Check if CloudNativePG CRD already exists cluster-wide
       ansible.builtin.command: kubectl get crd clusters.postgresql.cnpg.io
@@ -159,7 +160,7 @@
 
     - name: Provision and validate SonarQube, Nexus, and Harbor service credentials
       ansible.builtin.command:
-        argv: ["{{ ansible_playbook_python | default('python3') }}", "{{ remote_bootstrap_script }}", connect]
+        argv: ["{{ ansible_python_interpreter | default('python3') }}", "{{ remote_bootstrap_script }}", connect]
 
     - name: Read Jenkins integration Secret revision
       ansible.builtin.command:
@@ -194,13 +195,13 @@
 
     - name: Verify Jenkins credentials, active plugins, and SonarQube webhook
       ansible.builtin.command:
-        argv: ["{{ ansible_playbook_python | default('python3') }}", "{{ remote_bootstrap_script }}", verify]
+        argv: ["{{ ansible_python_interpreter | default('python3') }}", "{{ remote_bootstrap_script }}", verify]
       changed_when: false
 
     - name: Export provisioned tool endpoints and API tokens for SaaS control plane
       when: (bootstrap_output_path | default('')) | length > 0
       ansible.builtin.command:
-        argv: ["{{ ansible_playbook_python | default('python3') }}", "{{ remote_bootstrap_script }}", export]
+        argv: ["{{ ansible_python_interpreter | default('python3') }}", "{{ remote_bootstrap_script }}", export]
       changed_when: false
 
     - name: Fetch bootstrap JSON output to Celery provisioning worker path

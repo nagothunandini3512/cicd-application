@@ -700,111 +700,21 @@ function renderStepGroovyLines(
   const mb = pipeline?.multibranchConfig;
   const preview = generateStepCommandPreview(step);
 
-  const ensureTool = (lang: 'maven' | 'python' | 'nodejs', lines: string[]) => {
-    if (setupToolsInStage && !setupToolsInStage.has(lang)) {
-      setupToolsInStage.add(lang);
-      lines.unshift(`setupTool('${lang}')`);
+  const formatInlineSh = (cmd: string): string => {
+    const trimmed = cmd.trim();
+    if (trimmed.includes('\n')) {
+      return `sh '''\n${trimmed}\n'''`;
     }
+    if (/\$\{[A-Za-z0-9_.]+\}/.test(trimmed)) {
+      const escaped = trimmed
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"')
+        .replace(/\$(?!\{[A-Za-z0-9_.]+\})/g, '\\$');
+      return `sh "${escaped}"`;
+    }
+    return `sh '${escapeGroovySingle(trimmed)}'`;
   };
 
-  // Git Checkout -> vars/gitCheckout.groovy
-  if (step.type === 'GitCheckout') {
-    const branch = c.branch || branchCfg?.branch || pipeline?.singleBranch || 'main';
-    const repoUrl =
-      c.repoUrl ||
-      mb?.repoUrl ||
-      pipeline?.singleBranchRepo?.repoUrl ||
-      pipeline?.gitSource?.repoUrl ||
-      'https://github.com/org/repo.git';
-    const credId = (c.credentialsRef || mb?.credentialsRef || 'github-creds')
-      .replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
-    return [
-      `gitCheckout('${escapeGroovySingle(branch)}', '${escapeGroovySingle(repoUrl)}', '${escapeGroovySingle(credId)}')`,
-    ];
-  }
-
-  // Java Maven -> vars/setupTool.groovy + vars/compileApp.groovy | vars/testApp.groovy | vars/buildApp.groovy
-  if (step.type === 'MavenBuild') {
-    const dir =
-      (c.workingDirectory && c.workingDirectory.trim() !== '.' ? c.workingDirectory.trim() : '') ||
-      branchCfg?.workingDirectory ||
-      '.';
-    const goals = c.mavenGoals && c.mavenGoals.length > 0 ? c.mavenGoals : ['clean', 'package'];
-    const hasOnlyTest = goals.length > 0 && goals.every((g) => g === 'test');
-    const isCompileOnly =
-      goals.length > 0 &&
-      goals.every((g) => g === 'clean' || g === 'validate' || g === 'compile') &&
-      goals.includes('compile');
-
-    const execLines: string[] = [];
-    ensureTool('maven', execLines);
-    if (hasOnlyTest) {
-      execLines.push(`testApp('maven')`);
-    } else if (isCompileOnly) {
-      execLines.push(`compileApp('maven')`);
-    } else {
-      execLines.push(`buildApp('maven')`);
-    }
-
-    if (dir !== '.') {
-      return [`dir('${escapeGroovySingle(dir)}') {`, ...execLines.map((l) => `  ${l}`), '}'];
-    }
-    return execLines;
-  }
-
-  // Python -> vars/setupTool.groovy + vars/compileApp.groovy | vars/testApp.groovy | vars/buildApp.groovy
-  if (
-    step.type === 'PythonDependencyInstall' ||
-    step.type === 'PythonBuild' ||
-    step.type === 'PythonUnitTests' ||
-    step.type === 'PythonPackageCreation'
-  ) {
-    const dir =
-      (c.workingDirectory && c.workingDirectory.trim() !== '.' ? c.workingDirectory.trim() : '') ||
-      branchCfg?.workingDirectory ||
-      '.';
-    const execLines: string[] = [];
-    ensureTool('python', execLines);
-    if (step.type === 'PythonDependencyInstall') {
-      execLines.push(`compileApp('python')`);
-    } else if (step.type === 'PythonUnitTests') {
-      execLines.push(`testApp('python')`);
-    } else {
-      execLines.push(`buildApp('python')`);
-    }
-    if (dir !== '.') {
-      return [`dir('${escapeGroovySingle(dir)}') {`, ...execLines.map((l) => `  ${l}`), '}'];
-    }
-    return execLines;
-  }
-
-  // Node.js (npm) -> vars/setupTool.groovy + vars/compileApp.groovy | vars/testApp.groovy | vars/buildApp.groovy
-  if (
-    step.type === 'NpmInstall' ||
-    step.type === 'NodeBuild' ||
-    step.type === 'NodeUnitTests' ||
-    step.type === 'NodePackageCreation'
-  ) {
-    const dir =
-      (c.workingDirectory && c.workingDirectory.trim() !== '.' ? c.workingDirectory.trim() : '') ||
-      branchCfg?.workingDirectory ||
-      '.';
-    const execLines: string[] = [];
-    ensureTool('nodejs', execLines);
-    if (step.type === 'NpmInstall') {
-      execLines.push(`compileApp('nodejs')`);
-    } else if (step.type === 'NodeUnitTests') {
-      execLines.push(`testApp('nodejs')`);
-    } else {
-      execLines.push(`buildApp('nodejs')`);
-    }
-    if (dir !== '.') {
-      return [`dir('${escapeGroovySingle(dir)}') {`, ...execLines.map((l) => `  ${l}`), '}'];
-    }
-    return execLines;
-  }
-
-  // Gradle / Yarn inline commands (sourced from /inline-commands.json & placed in env variables)
   if (step.type === 'GradleBuild' || step.type === 'YarnInstall') {
     const dir =
       (c.workingDirectory && c.workingDirectory.trim() !== '.' ? c.workingDirectory.trim() : '') ||
@@ -812,16 +722,13 @@ function renderStepGroovyLines(
       '.';
     const resolvedCommand =
       getInlineCommand(step).trim() || branchCfg?.buildCommand || preview.command;
-    const execLine = registerCommandEnv
-      ? `sh "\${${registerCommandEnv(step.type, resolvedCommand)}}"`
-      : `sh '${escapeGroovySingle(resolvedCommand)}'`;
+    const execLine = formatInlineSh(resolvedCommand);
     if (dir !== '.') {
       return [`dir('${escapeGroovySingle(dir)}') {`, `  ${execLine}`, '}'];
     }
     return [execLine];
   }
 
-  // Trivy -> vars/trivyScan.groovy
   if (step.type === 'TrivyFSScan' || step.type === 'TrivyImageScan') {
     const scanType = c.scanType || (step.type === 'TrivyImageScan' ? 'image' : 'fs');
     const secOverride = branchCfg?.securityOverride.enabled ? branchCfg.securityOverride : null;
@@ -829,42 +736,12 @@ function renderStepGroovyLines(
     if (scanType === 'fs') {
       const enabled = secOverride ? secOverride.trivyFsScan : globalSec?.trivyFsScan ?? true;
       if (!enabled) return [`// Trivy FS Scan skipped for branch ${branchCfg?.branch || ''}`];
-      const target = c.target || secOverride?.trivyFsTarget || globalSec?.trivyFsTarget || '.';
-      const reportName =
-        c.reportName ||
-        secOverride?.trivyFsReportName ||
-        globalSec?.trivyFsReportName ||
-        'trivy-fs-report.html';
-      return [
-        `trivyScan(scanType: 'fs', target: '${escapeGroovySingle(target)}', reportName: '${escapeGroovySingle(reportName)}')`,
-      ];
     } else {
       const enabled = secOverride ? secOverride.trivyImageScan : globalSec?.trivyImageScan ?? true;
       if (!enabled) return [`// Trivy Image Scan skipped for branch ${branchCfg?.branch || ''}`];
-      const imageTag = branchCfg?.dockerImageTag || c.imageTag || 'latest';
-      const target =
-        c.target ||
-        secOverride?.trivyImageTarget ||
-        (dockerDefaults
-          ? `\${env.IMAGE_NAME}:\${env.IMAGE_TAG}`
-          : mb
-          ? `${mb.containerization.registryUrl}/${mb.containerization.repository}:${imageTag}`
-          : `${c.imageName || 'myapp'}:${imageTag}`);
-      const reportName =
-        c.reportName ||
-        secOverride?.trivyImageReportName ||
-        globalSec?.trivyImageReportName ||
-        'trivy-image-report.html';
-      const targetExpr = target.includes('${env.')
-        ? `"${target}"`
-        : `'${escapeGroovySingle(target)}'`;
-      return [
-        `trivyScan(scanType: 'image', target: ${targetExpr}, reportName: '${escapeGroovySingle(reportName)}')`,
-      ];
     }
   }
 
-  // SonarQube -> vars/SonarAnalysis.groovy
   if (step.type === 'SonarQubeScan') {
     const secOverride = branchCfg?.securityOverride.enabled ? branchCfg.securityOverride : null;
     if (secOverride && !secOverride.sonarQubeScan) {
@@ -876,123 +753,105 @@ function renderStepGroovyLines(
         ? `${mb.globalSecurity.sonarQubeProjectKeyPrefix}-${sanitizeBranchSlug(branchCfg?.branch || 'main')}`
         : pipeline?.identifier || 'service-key');
     const projectName = c.projectName || pipeline?.name || projectKey;
-    return [
-      `SonarAnalysis(projectName: '${escapeGroovySingle(projectName)}', projectKey: '${escapeGroovySingle(projectKey)}')`,
-    ];
+    const inlineCmd = getInlineCommand({
+      ...step,
+      config: {
+        ...c,
+        projectKey,
+        projectName,
+        sourceDirectory: c.sourceDirectory || 'src/',
+      },
+    }).trim();
+    const runner = c.scannerConfig || 'sonar-scanner';
+    const shLine = `sh '${escapeGroovySingle(inlineCmd)}'`;
+    const innerLines =
+      runner === 'sonar-scanner'
+        ? [
+            `withSonarQubeEnv('sonar-server') {`,
+            `  withEnv(["PATH+SONAR=\${tool 'SonarScanner'}/bin"]) {`,
+            `    ${shLine}`,
+            `  }`,
+            `}`,
+          ]
+        : [
+            `withSonarQubeEnv('sonar-server') {`,
+            `  ${shLine}`,
+            `}`,
+          ];
+    const dir =
+      (c.workingDirectory && c.workingDirectory.trim() !== '.' ? c.workingDirectory.trim() : '') ||
+      branchCfg?.workingDirectory ||
+      '.';
+    if (dir !== '.') {
+      return [`dir('${escapeGroovySingle(dir)}') {`, ...innerLines.map((l) => `  ${l}`), '}'];
+    }
+    return innerLines;
   }
 
-  // Quality Gate -> vars/QualityGate.groovy
   if (step.type === 'QualityGate') {
     const secOverride = branchCfg?.securityOverride.enabled ? branchCfg.securityOverride : null;
     if (secOverride && !secOverride.sonarQubeQualityGate) {
       return [`// SonarQube Quality Gate skipped by branch override`];
     }
-    const credId = (c.credentialsRef || c.connectorRef || 'sonar-creds')
-      .replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
+    const rawTimeout = String(c.qualityGateTimeout || '5m').trim();
+    const timeoutMins = parseInt(rawTimeout, 10) || 5;
+    const inlineCmd = getInlineCommand(step).trim() || `waitForQualityGate abortPipeline: ${c.failOnQualityGateError !== false}`;
     return [
-      `QualityGate(abortPipeline: ${c.failOnQualityGateError !== false}, credentialsId: '${escapeGroovySingle(credId)}')`,
+      `timeout(time: ${timeoutMins}, unit: 'MINUTES') {`,
+      `  ${inlineCmd}`,
+      `}`,
     ];
   }
 
-  // Publish to Nexus -> vars/PublishToNexus.groovy & vars/nexusAuthSetup.groovy
-  if (step.type === 'MavenDeployNexus') {
+  if (step.type === 'MavenDeployNexus' || step.type === 'NodePublish' || step.type === 'GradlePublishNexus' || step.type === 'PythonPublish') {
     const pub = branchCfg?.artifactPublishing;
     if (branchCfg && pub && !pub.enabled && !c.nexusRepo) {
       return [`echo 'Artifact publishing disabled for branch ${escapeGroovySingle(branchCfg.branch)}'`];
     }
-    const settingsConfig = c.mavenSettingsXml?.trim() || 'nexus-config';
-    const mavenTool = 'maven3';
-    return [
-      `PublishToNexus(mavenSettingsConfig: '${escapeGroovySingle(settingsConfig)}', maven: '${mavenTool}')`,
-    ];
-  }
-
-  if (step.type === 'NodePublish') {
-    const pub = branchCfg?.artifactPublishing;
-    if (branchCfg && pub && !pub.enabled && !c.nexusRepo) {
-      return [`echo 'Artifact publishing disabled for branch ${escapeGroovySingle(branchCfg.branch)}'`];
-    }
-    const credId = (c.uploadCredentialsRef || c.repoCredentialsRef || pub?.credentialsRef || 'nexus-credentials-id')
-      .replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
-    const rawUrl = c.publishRegistry || c.nexusRepoUrl || 'http://localhost:8081';
-    const baseNexusUrl = rawUrl.replace(/\/repository.*$/, '');
-    const inlineCmd = getInlineCommand(step);
-    const execLine = registerCommandEnv
-      ? `sh "\${${registerCommandEnv(step.type, inlineCmd)}}"`
-      : `sh '${escapeGroovySingle(inlineCmd)}'`;
-    return [
-      `nexusAuthSetup(nexusUrl: '${escapeGroovySingle(baseNexusUrl)}', credentialsId: '${escapeGroovySingle(credId)}')`,
-      execLine,
-    ];
-  }
-
-  if (step.type === 'GradlePublishNexus' || step.type === 'PythonPublish') {
-    const pub = branchCfg?.artifactPublishing;
-    if (branchCfg && pub && !pub.enabled && !c.nexusRepo) {
-      return [`echo 'Artifact publishing disabled for branch ${escapeGroovySingle(branchCfg.branch)}'`];
-    }
-    const credId = (c.uploadCredentialsRef || pub?.credentialsRef || 'nexus_deploy_token')
-      .replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
     const publishCmd = getInlineCommand(step, [], pub);
-    const execLine = registerCommandEnv
-      ? `sh "\${${registerCommandEnv(step.type, publishCmd)}}"`
-      : `sh '${escapeGroovySingle(publishCmd)}'`;
-    return [
-      `withCredentials([usernamePassword(credentialsId: '${escapeGroovySingle(credId)}', usernameVariable: 'NEXUS_USER', passwordVariable: 'NEXUS_PASS')]) {`,
-      `  ${execLine}`,
-      '}',
-    ];
+    const execLine = formatInlineSh(publishCmd);
+    const credId = (c.uploadCredentialsRef || c.repoCredentialsRef || pub?.credentialsRef || '')
+      .replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1')
+      .trim();
+    if (credId) {
+      return [
+        `withCredentials([usernamePassword(credentialsId: '${escapeGroovySingle(credId)}', usernameVariable: 'NEXUS_USER', passwordVariable: 'NEXUS_PASS')]) {`,
+        `  ${execLine}`,
+        '}',
+      ];
+    }
+    return [execLine];
   }
 
-  // Docker Build -> vars/dockerBuild.groovy
   if (step.type === 'DockerBuildAndTag' || step.type === 'ContainerImageBuild') {
     const cont = mb?.containerization;
     if (cont && !cont.enableDockerBuildAndTag && !c.imageName) {
       return [`echo 'Docker Build & Tag skipped by pipeline configuration'`];
     }
-    const imgName = c.imageName || cont?.imageName || pipeline?.identifier || 'app-image';
-    const imgTag = c.imageTag || branchCfg?.dockerImageTag || '${BUILD_NUMBER}';
-    if (
-      dockerDefaults &&
-      imgName === dockerDefaults.imageName &&
-      imgTag === dockerDefaults.imageTag
-    ) {
-      return [`dockerBuild(env.IMAGE_NAME, env.IMAGE_TAG)`];
-    }
-    return [
-      `dockerBuild(${formatGroovyString(imgName)}, ${formatGroovyString(imgTag)})`,
-    ];
   }
 
-  // Docker Push -> vars/pushImage.groovy
   if (step.type === 'DockerPush') {
     const cont = mb?.containerization;
     if (cont && !cont.enableDockerPush && !c.registryUrl && !c.imageName) {
       return [`echo 'Docker Push skipped by pipeline configuration'`];
     }
+    const pushCmd = getInlineCommand(step);
+    const execLine = formatInlineSh(pushCmd);
+    const credId = (c.credentialsRef || cont?.credentialsRef || '')
+      .replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1')
+      .trim();
     const regUrl = (c.registryUrl || cont?.registryUrl || 'docker.io')
       .replace(/^https?:\/\//, '')
       .replace(/\/+$/, '');
-    const customRepo = c.repository && c.repository !== 'myapp' ? c.repository : '';
-    const repo = customRepo || c.imageName || cont?.repository || 'platform/app';
-    const imgTag = c.imageTag || branchCfg?.dockerImageTag || '${BUILD_NUMBER}';
-    const credId = (c.credentialsRef || cont?.credentialsRef || 'dockerhub-credentials')
-      .replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
-
-    if (
-      dockerDefaults &&
-      repo === dockerDefaults.imageName &&
-      imgTag === dockerDefaults.imageTag &&
-      regUrl === dockerDefaults.harborUrl &&
-      credId === dockerDefaults.harborCredentials
-    ) {
+    if (credId) {
       return [
-        `pushImage(env.IMAGE_NAME, env.IMAGE_TAG, env.HARBOR_URL, env.HARBOR_CREDENTIALS)`,
+        `withCredentials([usernamePassword(credentialsId: '${escapeGroovySingle(credId)}', usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASS')]) {`,
+        `  sh 'echo "$DOCKER_PASS" | docker login ${escapeGroovySingle(regUrl)} -u "$DOCKER_USER" --password-stdin'`,
+        `  ${execLine}`,
+        '}',
       ];
     }
-    return [
-      `pushImage(${formatGroovyString(repo)}, ${formatGroovyString(imgTag)}, ${formatGroovyString(regUrl)}, ${formatGroovyString(credId)})`,
-    ];
+    return [execLine];
   }
 
   // Approvals
@@ -1050,9 +909,11 @@ function renderStepGroovyLines(
     c.script?.trim()
       ? c.script.trim()
       : effectivePreview.command;
-  const cmdLine = registerCommandEnv
-    ? `sh "\${${registerCommandEnv(step.type, fullScriptOrCmd)}}"`
-    : `sh '''\n${fullScriptOrCmd}\n'''`;
+  const cmdLine = fullScriptOrCmd.includes('\n')
+    ? `sh '''\n${fullScriptOrCmd}\n'''`
+    : /\$\{[A-Za-z0-9_.]+\}/.test(fullScriptOrCmd)
+    ? `sh "${fullScriptOrCmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$(?!\{[A-Za-z0-9_.]+\})/g, '\\$')}"`
+    : `sh '${escapeGroovySingle(fullScriptOrCmd)}'`;
 
   const requiresAwsCreds =
     step.type === 'TerraformInit' ||
@@ -1361,6 +1222,20 @@ export function generateExecutableJenkinsfile(
   const version = (pipeline.currentConfigVersion || 0) + 1;
   const resolvedSequence = resolveBranchStageSequence(pipeline, branch);
   const dockerDefaults = resolveDockerEnvDefaults(resolvedSequence, branchCfg, pipeline);
+  const activeEntries = resolvedSequence.filter((entry) => entry.enabled);
+  const activeSteps = activeEntries.flatMap((entry) =>
+    (entry.stage.steps || []).filter((s) => s.enabled !== false)
+  );
+  const usesMaven = activeSteps.some(
+    (s) =>
+      s.type === 'MavenBuild' ||
+      s.type === 'MavenDeployNexus' ||
+      (s.type === 'SonarQubeScan' && s.config?.scannerConfig === 'maven')
+  );
+  const sonarStep = activeSteps.find(
+    (s) => s.type === 'SonarQubeScan' || s.type === 'QualityGate'
+  );
+  const usesSonar = Boolean(sonarStep);
 
   const envMap = new Map<string, { value: string; isSecret?: boolean }>();
   pipeline.variables.forEach((v) => {
@@ -1380,6 +1255,17 @@ export function generateExecutableJenkinsfile(
   envMap.set('PIPELINE_NAME', { value: pipeline.name });
   envMap.set('PIPELINE_MODE', { value: mode });
   envMap.set('TARGET_BRANCH', { value: branch });
+  if (usesSonar) {
+    const sonarCredId = (
+      sonarStep?.config?.credentialsRef || 'sonarqube-token'
+    ).replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
+    if (!envMap.has('SONARQUBE_SERVER')) {
+      envMap.set('SONARQUBE_SERVER', { value: 'sonar-server' });
+    }
+    if (!envMap.has('SONAR_TOKEN')) {
+      envMap.set('SONAR_TOKEN', { value: sonarCredId, isSecret: true });
+    }
+  }
   if (pipeline.applicationType === 'Infrastructure') {
     const awsDefs = pipeline.infraAwsDefaults || pipeline.multibranchConfig?.infraAwsDefaults;
     const effectiveProvider =
@@ -1425,13 +1311,13 @@ export function generateExecutableJenkinsfile(
   const header = [
     `// ============================================================================`,
     `// Auto-Generated Jenkinsfile by Self-Service CI/CD PaaS (Config v${version})`,
-    `// Shared Library: https://github.com/Jyoshna-Meda/jenkins-shared (Jenkins-shared-Library)`,
+    `// Command Templates: inline-commands.json (Direct Inline CLI Execution)`,
     `// Pipeline: ${pipeline.name} (${pipeline.identifier}) | Mode: ${mode} | Branch: ${branch}`,
     `// ============================================================================`,
-    `@Library('Jenkins-shared-Library') _`,
     ``,
     `pipeline {`,
     `  agent any`,
+    ...(usesMaven ? [``, `  tools {`, `    maven 'maven3'`, `  }`] : []),
     ``,
     `  options {`,
     `    timestamps()`,
@@ -1452,7 +1338,6 @@ export function generateExecutableJenkinsfile(
     `  stages {`,
   ];
 
-  const activeEntries = resolvedSequence.filter((entry) => entry.enabled);
   const stageSnippets = resolvedSequence.map((entry) => {
     const note = entry.stage.templateRef
       ? `Instantiated from Stage Template "${entry.stage.templateRef.templateName}" for branch "${branch}"`

@@ -4,7 +4,7 @@ metadata:
   name: nexus
   namespace: {{ nexus_namespace }}
 spec:
-  type: {{ nexus_service_type | default('ClusterIP') }}
+  type: {{ nexus_service_type | default('NodePort') }}
   selector: {app: nexus}
   ports: [{name: http, port: 8081, targetPort: 8081}]
 ---

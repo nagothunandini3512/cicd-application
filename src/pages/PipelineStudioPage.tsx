@@ -117,6 +117,7 @@ export const PipelineStudioPage: React.FC = () => {
   >('visual');
   const [codePreviewMode, setCodePreviewMode] = useState<'yaml' | 'jenkinsfile'>('yaml');
   const [conflictModalRecords, setConflictModalRecords] = useState<GeneratedJenkinsfileRecord[]>([]);
+  const [dismissedConflictTaskId, setDismissedConflictTaskId] = useState<string | null>(null);
   const [savingProvision, setSavingProvision] = useState(false);
   const [settingsSubTab, setSettingsSubTab] = useState<
     | 'branch'
@@ -204,27 +205,60 @@ export const PipelineStudioPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBranch, searchParams]);
 
+  const getTaskConflictRecords = (
+    task: NonNullable<typeof activePipelineTask>
+  ): GeneratedJenkinsfileRecord[] => {
+    const defaultPath =
+      draft?.multibranchConfig?.defaultJenkinsfilePath ||
+      draft?.singleBranchRepo?.jenkinsfilePath ||
+      'Jenkinsfile';
+    const metaConflicts = (task.metadata?.conflicts as Array<{ branch?: string; jenkinsfile_path?: string }>) || [];
+    if (metaConflicts.length > 0) {
+      return metaConflicts
+        .filter((c) => c.branch)
+        .map((c) => ({
+          branch: c.branch as string,
+          jenkinsfilePath: c.jenkinsfile_path || defaultPath,
+          content: '',
+          contentHash: '',
+          status: 'ConflictDetected' as const,
+          conflictMessage: 'Existing Jenkinsfile detected in target GitHub branch.',
+        }));
+    }
+    const metaBranches = (task.metadata?.conflict_branches as string[]) || [];
+    const parsedFromError =
+      metaBranches.length === 0 && task.error
+        ? (task.error.match(/Existing Jenkinsfile detected on branch\(es\): ([^.]+)\./)?.[1] || '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+    const branches = metaBranches.length > 0 ? metaBranches : parsedFromError;
+    return branches.map((br) => ({
+      branch: br,
+      jenkinsfilePath: defaultPath,
+      content: '',
+      contentHash: '',
+      status: 'ConflictDetected' as const,
+      conflictMessage: 'Existing Jenkinsfile detected in target GitHub branch.',
+    }));
+  };
+
   // Surface backend SSE conflict automatically
   useEffect(() => {
-    if (activePipelineTask && activePipelineTask.status === 'CONFLICT' && draft) {
-      const conflictBranches = (activePipelineTask.metadata?.conflict_branches as string[]) || [];
-      if (conflictBranches.length > 0 && conflictModalRecords.length === 0) {
-        setConflictModalRecords(
-          conflictBranches.map((br) => ({
-            branch: br,
-            jenkinsfilePath:
-              draft.multibranchConfig?.defaultJenkinsfilePath ||
-              draft.singleBranchRepo?.jenkinsfilePath ||
-              'Jenkinsfile',
-            content: '',
-            contentHash: '',
-            status: 'ConflictDetected' as const,
-            conflictMessage: 'Existing Jenkinsfile detected in target GitHub branch.',
-          }))
-        );
+    if (
+      activePipelineTask &&
+      activePipelineTask.status === 'CONFLICT' &&
+      activePipelineTask.id !== dismissedConflictTaskId &&
+      draft &&
+      conflictModalRecords.length === 0
+    ) {
+      const records = getTaskConflictRecords(activePipelineTask);
+      if (records.length > 0) {
+        setConflictModalRecords(records);
       }
     }
-  }, [activePipelineTask, draft, conflictModalRecords.length]);
+  }, [activePipelineTask, draft, conflictModalRecords.length, dismissedConflictTaskId]);
 
   const isMultibranch = Boolean(draft?.multibranchConfig);
   const isParentMultibranchView = Boolean(isMultibranch && !activeBranch);
@@ -958,6 +992,27 @@ export const PipelineStudioPage: React.FC = () => {
                   className="px-2.5 py-1 rounded bg-[#0278D5] hover:bg-[#008CEB] text-[11px] font-semibold text-white cursor-pointer"
                 >
                   Retry Task
+                </button>
+              )}
+              {activePipelineTask.status === 'CONFLICT' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const records = getTaskConflictRecords(activePipelineTask);
+                    if (records.length > 0) {
+                      setConflictModalRecords(records);
+                    } else {
+                      const targetBr =
+                        activeBranch ||
+                        draft.singleBranch ||
+                        draft.singleBranchRepo?.branch ||
+                        'main';
+                      void retryActivePipelineTask([targetBr]);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-[11px] font-semibold text-white cursor-pointer"
+                >
+                  Confirm Overwrite &amp; Push
                 </button>
               )}
               <button
@@ -2401,7 +2456,12 @@ export const PipelineStudioPage: React.FC = () => {
             <div className="px-6 py-3.5 border-t border-[#222838] bg-[#151A26] flex items-center justify-end gap-2.5">
               <button
                 type="button"
-                onClick={() => setConflictModalRecords([])}
+                onClick={() => {
+                  if (activePipelineTask?.status === 'CONFLICT') {
+                    setDismissedConflictTaskId(activePipelineTask.id);
+                  }
+                  setConflictModalRecords([]);
+                }}
                 className="px-3.5 py-2 rounded-md border border-[#2B3347] bg-[#181E2B] hover:bg-[#222A3C] text-xs font-medium text-[#D5DAE6] cursor-pointer"
               >
                 Skip Conflicting Branch(es)

@@ -23,7 +23,7 @@
   "TrivyFSScan": "trivy ${SCAN_TYPE} --format table -o ${REPORT_NAME} ${TARGET}",
   "TrivyImageScan": "trivy ${SCAN_TYPE} --format table -o ${REPORT_NAME} ${TARGET}",
   "SonarQubeScan": "${SCANNER_BIN} ${PROJECT_KEY_FLAG} ${PROJECT_NAME_FLAG} ${SOURCES_FLAG} ${SERVER_URL_FLAG} ${ADDITIONAL_ARGS}",
-  "QualityGate": "sonar-quality-gate --project-key ${PROJECT_KEY} --timeout ${TIMEOUT} ${NO_FAIL_FLAG}",
+  "QualityGate": "waitForQualityGate abortPipeline: ${ABORT_PIPELINE}",
   "SASTScan": "${SAST_ENGINE} scan --config ${RULESET_PATH} ${SOURCE_DIRECTORY}",
   "SecretDetection": "gitleaks detect --source ${SOURCE_DIRECTORY} --no-git",
   "MavenDeployNexus": "mvn ${POM_FLAG} ${SETTINGS_FLAG} ${PROFILES_FLAG} ${REVISION_FLAG} ${ALT_REPO_FLAG} ${ADDITIONAL_ARGS} ${MAVEN_GOALS}",

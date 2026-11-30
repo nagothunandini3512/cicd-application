@@ -15,6 +15,8 @@ export const RunPipelineModal: React.FC = () => {
   const [dryRun, setDryRun] = useState(false);
   const [runtimeVars, setRuntimeVars] = useState<KeyValuePair[]>([]);
 
+  const [submitting, setSubmitting] = useState(false);
+
   useEffect(() => {
     if (runModalPipeline) {
       const mb = runModalPipeline.multibranchConfig;
@@ -78,7 +80,6 @@ export const RunPipelineModal: React.FC = () => {
     setRuntimeVars((prev) => [...prev, { key: '', value: '' }]);
   };
 
-  const [submitting, setSubmitting] = useState(false);
 
   const handleRun = async (e: React.FormEvent) => {
     e.preventDefault();

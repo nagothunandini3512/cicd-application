@@ -197,6 +197,7 @@ def create_or_update_pipeline_and_enqueue(
         steps_json=build_initial_pipeline_steps(),
         metadata_json={
             "confirmed_overwrite_branches": req.confirmed_overwrite_branches,
+            "auto_overwrite": existing_pipeline is not None,
             "use_pull_request_for_protected": req.use_pull_request_for_protected,
             "commit_message": req.commit_message or f"ci: configure {req.jenkinsfile_path or 'Jenkinsfile'} via DevForge",
             "target_branch": req.target_branch,
@@ -259,6 +260,7 @@ def execute_pipeline_creation(db: Session, task_id: str) -> None:
 
     meta = dict(task.metadata_json or {})
     confirmed_overwrite = set(meta.get("confirmed_overwrite_branches") or [])
+    auto_overwrite = bool(meta.get("auto_overwrite", False))
     use_pr_for_protected = bool(meta.get("use_pull_request_for_protected", True))
     commit_message = meta.get("commit_message") or "ci: add automated Jenkinsfile"
     target_branch_only = meta.get("target_branch")
@@ -341,7 +343,8 @@ def execute_pipeline_creation(db: Session, task_id: str) -> None:
         pr_urls: List[str] = list(meta.get("pr_urls") or [])
 
         for br, info in generated_contents.items():
-            if br in pushed_branches and br not in confirmed_overwrite:
+            should_overwrite = (br in confirmed_overwrite) or auto_overwrite
+            if br in pushed_branches and not should_overwrite:
                 continue
             res = commit_jenkinsfile_or_open_pr(
                 token=gh_token,
@@ -351,7 +354,7 @@ def execute_pipeline_creation(db: Session, task_id: str) -> None:
                 file_path=info["path"],
                 content=info["content"],
                 commit_message=commit_message,
-                overwrite=(br in confirmed_overwrite),
+                overwrite=should_overwrite,
                 use_pr_if_protected=use_pr_for_protected,
             )
             if res["mode"] == "conflict":
@@ -370,6 +373,7 @@ def execute_pipeline_creation(db: Session, task_id: str) -> None:
 
         if conflicts:
             meta["conflicts"] = conflicts
+            meta["conflict_branches"] = [c["branch"] for c in conflicts]
             task.metadata_json = meta
             task.status = "CONFLICT"
             task.error = (
@@ -438,12 +442,19 @@ def execute_pipeline_creation(db: Session, task_id: str) -> None:
             wh_secret = secrets.token_hex(24)
             wh_id = f"wh_{secrets.token_hex(8)}"
             wh_sec_ref = store_secret(
-                db,
-                sub.id,
-                f"webhook/{wh_id}",
-                {"secret": wh_secret},
-                secret_type="webhook",
+             db=db,
+             subscription_id=sub.id,
+             secret_type="webhook",
+             payload={"secret": wh_secret},
+             metadata={"webhook_id": wh_id, "repository": repo_full},
             )
+           # wh_sec_ref = store_secret(
+            #    db,
+             #   sub.id,
+              #  f"webhook/{wh_id}",
+               # {"secret": wh_secret},
+                #secret_type="webhook",
+           # )
             existing_wh = WebhookMapping(
                 id=wh_id,
                 subscription_id=sub.id,

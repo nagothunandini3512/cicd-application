@@ -9,11 +9,12 @@ harbor_namespace: harbor
 jenkins_namespace: jenkins
 argocd_namespace: argocd
 
+
 cnpg_version: "0.26.0"
 sonar_version: "2025.5.0"
 harbor_version: "1.19.4"
 jenkins_version: "5.13.5"
-argocd_version: "7.8.2"
+argocd_version: "10.19.1"
 nexus_image: "sonatype/nexus3:3.88.2"
 
 # Empty uses the cluster default StorageClass (e.g. Longhorn).

@@ -162,6 +162,8 @@ class JenkinsClient:
                 # Branch may not have been indexed yet; scan parent first
                 self.trigger_multibranch_scan(job_name)
                 resp = client.post(endpoint, auth=self.auth, headers=crumbs, params=parameters or None)
+            if resp.status_code == 400 and parameters and "not parameterized" in resp.text.lower():
+                resp = client.post(f"{self.base_url}{job_path}/build", auth=self.auth, headers=crumbs)
             if resp.status_code >= 400:
                 self._raise_error(resp, f"trigger_build({job_path})")
             loc = resp.headers.get("location", "")
