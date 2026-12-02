@@ -239,15 +239,26 @@ export function getInlineCommand(
       const rawSettings = c.mavenSettingsXml?.trim() || '';
       const hasCustomSettings =
         Boolean(rawSettings) && rawSettings !== 'settings.xml' && rawSettings !== 'nexus-config';
-      const resolvedRepoUrl = resolveNexusRepoUrl(c.nexusRepoUrl, repoId, undefined, true);
+      const rawRepoUrl = c.nexusRepoUrl?.trim() || '';
+      let altRepoFlag = '';
+      if (!rawRepoUrl && (repoId === 'maven-releases' || repoId === 'maven-snapshots')) {
+        const relUrl = resolveNexusRepoUrl('', 'maven-releases', undefined, true);
+        const snapUrl = resolveNexusRepoUrl('', 'maven-snapshots', undefined, true);
+        altRepoFlag =
+          `-DaltReleaseDeploymentRepository=maven-releases::default::${relUrl} ` +
+          `-DaltSnapshotDeploymentRepository=maven-snapshots::default::${snapUrl}`;
+      } else {
+        const resolvedRepoUrl = resolveNexusRepoUrl(rawRepoUrl, repoId, undefined, true);
+        altRepoFlag = resolvedRepoUrl
+          ? `-DaltDeploymentRepository=${repoId}::default::${resolvedRepoUrl}`
+          : '';
+      }
       return renderTemplate('MavenDeployNexus', {
         POM_FLAG: c.pomPath?.trim() && c.pomPath.trim() !== 'pom.xml' ? `-f ${c.pomPath.trim()}` : '',
         SETTINGS_FLAG: hasCustomSettings ? `-s ${rawSettings}` : '',
         PROFILES_FLAG: c.mavenProfiles?.trim() ? `-P${c.mavenProfiles.trim()}` : '',
         REVISION_FLAG: c.versionOverride?.trim() ? `-Drevision=${c.versionOverride.trim()}` : '',
-        ALT_REPO_FLAG: resolvedRepoUrl
-          ? `-DaltDeploymentRepository=${repoId}::default::${resolvedRepoUrl}`
-          : '',
+        ALT_REPO_FLAG: altRepoFlag,
         ADDITIONAL_ARGS: c.additionalArgs?.trim() || '',
         MAVEN_GOALS: goals.join(' '),
       });

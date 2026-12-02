@@ -284,3 +284,12 @@ def retry_provisioning_task(db: Session, task_id: str, user: User) -> Provisioni
     new_task.celery_task_id = celery_id
     db.commit()
     return get_provisioning_task_for_user(db, new_task.id, user)
+ 
+ 
+def build_tool_availability(t: ToolInstance, namespace: str = "") -> ToolAvailabilityResponse:
+    fields = getattr(ToolAvailabilityResponse, "model_fields", None) or getattr(ToolAvailabilityResponse, "__fields__", {})
+    kwargs = {}
+    for name in fields:
+        if hasattr(t, name):
+            kwargs[name] = getattr(t, name)
+    return ToolAvailabilityResponse(**kwargs)

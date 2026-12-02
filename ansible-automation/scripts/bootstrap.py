@@ -250,6 +250,12 @@ def nexus(api):
             data=cfg["admin"],
             headers={"Content-Type": "text/plain"},
         )
+    eula_resp = api.call("GET", "/system/eula", ok=(200, 404))
+    if eula_resp.status_code == 200:
+        eula = eula_resp.json()
+        if not eula.get("accepted"):
+            eula["accepted"] = True
+            api.call("POST", "/system/eula", json=eula)
     repos = ("maven-releases", "maven-snapshots")
     available = {
         r["name"]

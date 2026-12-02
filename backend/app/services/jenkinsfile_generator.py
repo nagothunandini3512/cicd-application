@@ -253,7 +253,21 @@ def _resolve_inline_command(
         version_override = (c.get("versionOverride") or "").strip()
         repo_id = (c.get("nexusRepo") or pub.get("repositoryName") or "maven-releases").strip()
         raw_repo_url = (c.get("nexusRepoUrl") or "").strip()
-        repo_url = _resolve_nexus_repo_url(raw_repo_url, repo_id, nexus_base_url, with_repo_suffix=True) if (raw_repo_url or nexus_base_url) else ""
+        if raw_repo_url:
+            repo_url = _resolve_nexus_repo_url(raw_repo_url, repo_id, nexus_base_url, with_repo_suffix=True)
+            alt_repo_flag = f"-DaltDeploymentRepository={repo_id}::default::{repo_url}"
+        elif nexus_base_url and repo_id in ("maven-releases", "maven-snapshots"):
+            rel_url = _resolve_nexus_repo_url("", "maven-releases", nexus_base_url, with_repo_suffix=True)
+            snap_url = _resolve_nexus_repo_url("", "maven-snapshots", nexus_base_url, with_repo_suffix=True)
+            alt_repo_flag = (
+                f"-DaltReleaseDeploymentRepository=maven-releases::default::{rel_url} "
+                f"-DaltSnapshotDeploymentRepository=maven-snapshots::default::{snap_url}"
+            )
+        elif nexus_base_url:
+            repo_url = _resolve_nexus_repo_url("", repo_id, nexus_base_url, with_repo_suffix=True)
+            alt_repo_flag = f"-DaltDeploymentRepository={repo_id}::default::{repo_url}"
+        else:
+            alt_repo_flag = ""
         return _render_template(
             tmpl,
             {
@@ -261,7 +275,7 @@ def _resolve_inline_command(
                 "SETTINGS_FLAG": f"-s {settings_xml}" if has_custom_settings else "",
                 "PROFILES_FLAG": f"-P{profiles}" if profiles else "",
                 "REVISION_FLAG": f"-Drevision={version_override}" if version_override else "",
-                "ALT_REPO_FLAG": f"-DaltDeploymentRepository={repo_id}::default::{repo_url}" if repo_url else "",
+                "ALT_REPO_FLAG": alt_repo_flag,
                 "ADDITIONAL_ARGS": (c.get("additionalArgs") or "").strip(),
                 "MAVEN_GOALS": " ".join(goals),
             },
@@ -369,7 +383,8 @@ def _resolve_inline_command(
         scan_type = c.get("scanType") or ("image" if stype == "TrivyImageScan" else "fs")
         target = c.get("target") or "."
         report = c.get("reportName") or ("trivy-image-report.html" if scan_type == "image" else "trivy-fs-report.html")
-        return _render_template(tmpl, {"SCAN_TYPE": scan_type, "REPORT_NAME": report, "TARGET": target})
+        lines = _render_template(tmpl, {"SCAN_TYPE": scan_type, "REPORT_NAME": report, "TARGET": target})
+        return ["container('trivy') {", *[f"  {ln}" for ln in lines], "}"]
 
     if stype in ("DockerBuildAndTag", "ContainerImageBuild"):
         img_name = c.get("imageName") or pipeline_cfg.get("identifier") or "app-image"
@@ -582,7 +597,7 @@ def generate_jenkinsfile_for_branch(
         "      command:",
         "        - /busybox/sh",
         "        - -c",
-        '        - "mkdir -p /bin && ln -sf /busybox/sh /bin/sh && sleep 99d"',
+        '        - "mkdir -p /bin && ln -sf /busybox/* /bin/ && while true; do /busybox/sleep 3600; done"',
         "      tty: true",
         "'''",
         "    }",

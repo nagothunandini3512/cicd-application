@@ -1228,6 +1228,17 @@ function renderStageGroovy(
         registerCommandEnv,
         registerStageEnv
       );
+      if ((step.type === 'TrivyFSScan' || step.type === 'TrivyImageScan') && !stepLines.some((l) => l.includes("container('trivy')")) && !stepLines.every((l) => l.trim().startsWith('//'))) {
+        stepLines = ["container('trivy') {", ...stepLines.map((l) => `  ${l}`), "}"];
+      }
+      if (step.type.startsWith('Python') && !stepLines.some((l) => l.includes("container('python')"))) {
+        stepLines = [`container('python') {`, ...stepLines.map((sl) => `  ${sl}`), `}`];
+      } else if (
+        (step.type.startsWith('Npm') || step.type.startsWith('Node') || step.type === 'YarnInstall') &&
+        !stepLines.some((l) => l.includes("container('node')"))
+      ) {
+        stepLines = [`container('node') {`, ...stepLines.map((sl) => `  ${sl}`), `}`];
+      }
       const validVars = (step.envVariables || []).filter((v) => v.key.trim());
       if (validVars.length > 0) {
         const plainVars = validVars.filter((v) => !v.isSecret);
@@ -1345,10 +1356,31 @@ export function generateExecutableJenkinsfile(
   const version = (pipeline.currentConfigVersion || 0) + 1;
   const resolvedSequence = resolveBranchStageSequence(pipeline, branch);
   const dockerDefaults = resolveDockerEnvDefaults(resolvedSequence, branchCfg, pipeline);
-  const usesDocker = resolvedSequence
+  const allActiveSteps = resolvedSequence
     .filter((e) => e.enabled)
     .flatMap((e) => e.stage.steps || [])
-    .some((s) => s.enabled !== false && (s.type === 'DockerBuildAndTag' || s.type === 'ContainerImageBuild' || s.type === 'DockerPush'));
+    .filter((s) => s.enabled !== false);
+  const hasPythonStep = allActiveSteps.some((s) => s.type.startsWith('Python'));
+  const hasNodeStep = allActiveSteps.some(
+    (s) => s.type.startsWith('Npm') || s.type.startsWith('Node') || s.type === 'YarnInstall'
+  );
+  const hasJavaStep = allActiveSteps.some(
+    (s) =>
+      s.type === 'MavenBuild' ||
+      s.type === 'GradleBuild' ||
+      s.type === 'MavenDeployNexus' ||
+      s.type === 'GradlePublishNexus'
+  );
+  const langLower = (branchCfg?.language || '').toLowerCase();
+  const toolLower = (branchCfg?.buildTool || '').toLowerCase();
+  const agentLabel =
+    hasPythonStep || (!hasJavaStep && !hasNodeStep && (langLower === 'python' || toolLower === 'pip' || toolLower === 'poetry'))
+      ? 'python-agent'
+      : hasNodeStep || (!hasJavaStep && (langLower.includes('node') || langLower === 'javascript' || langLower === 'typescript' || toolLower === 'npm' || toolLower === 'yarn'))
+      ? 'nodejs-agent'
+      : hasJavaStep || langLower === 'java' || toolLower === 'maven' || toolLower === 'gradle' || allActiveSteps.some((s) => s.type === 'DockerBuildAndTag' || s.type === 'ContainerImageBuild' || s.type === 'DockerPush')
+      ? 'java-agent'
+      : null;
   const activeEntries = resolvedSequence.filter((entry) => entry.enabled);
   const activeSteps = activeEntries.flatMap((entry) =>
     (entry.stage.steps || []).filter((s) => s.enabled !== false)
@@ -1444,26 +1476,8 @@ export function generateExecutableJenkinsfile(
     `// ============================================================================`,
     ``,
     `pipeline {`,
-    ...(usesDocker
-      ? [
-          `  agent {`,
-          `    kubernetes {`,
-          `      yaml '''`,
-          `apiVersion: v1`,
-          `kind: Pod`,
-          `spec:`,
-          `  containers:`,
-          `    - name: kaniko`,
-          `      image: gcr.io/kaniko-project/executor:debug`,
-          `      command:`,
-          `        - /busybox/sh`,
-          `        - -c`,
-          `        - "mkdir -p /bin && ln -sf /busybox/sh /bin/sh && sleep 99d"`,
-          `      tty: true`,
-          `'''`,
-          `    }`,
-          `  }`,
-        ]
+    ...(agentLabel
+      ? [`  agent {`, `    label '${agentLabel}'`, `  }`]
       : [`  agent any`]),
     ...(usesMaven ? [``, `  tools {`, `    maven 'maven3'`, `  }`] : []),
     ``,
