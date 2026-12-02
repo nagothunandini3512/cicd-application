@@ -1,33 +1,301 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronRight,
   Clock,
   Layers,
+  Loader2,
   Play,
+  RefreshCw,
   Terminal,
   XCircle,
 } from 'lucide-react';
+import { apiRequest } from '../services/apiClient';
 import { LogEntry, PipelineExecution } from '../types/cicd';
 import { LogViewer } from './LogViewer';
 import { StatusBadge } from './StatusBadge';
 import { formatDuration, formatRelativeTime } from '../utils/formatters';
 
+interface JenkinsBuildCause {
+  shortDescription?: string;
+  userName?: string;
+}
+
+interface JenkinsBuildSummary {
+  number: number;
+  result: string | null;
+  building: boolean;
+  timestamp: number;
+  duration: number;
+  url?: string;
+  actions?: Array<{ causes?: JenkinsBuildCause[] }>;
+}
+
+interface JenkinsWfStage {
+  id: string;
+  name: string;
+  status: string;
+  startTimeMillis?: number;
+  durationMillis?: number;
+}
+
 interface BranchLogsTabProps {
+  pipelineId?: string;
+  backendSynced?: boolean;
   branchName: string;
   executions: PipelineExecution[];
+  refreshSignal?: string;
   onRunBranch: () => void;
 }
 
+function mapJenkinsStatus(result: string | null, building: boolean): PipelineExecution['status'] {
+  if (building || !result) return 'Running';
+  switch (result.toUpperCase()) {
+    case 'SUCCESS':
+      return 'Success';
+    case 'FAILURE':
+      return 'Failed';
+    case 'ABORTED':
+      return 'Aborted';
+    case 'UNSTABLE':
+      return 'WaitingApproval';
+    default:
+      return 'Running';
+  }
+}
+
+function classifyJenkinsLine(line: string): LogEntry {
+  const tsMatch = line.match(/^(\d{2}:\d{2}:\d{2})\s+(.*)$/);
+  const timestamp = tsMatch ? tsMatch[1] : '--:--:--';
+  const message = tsMatch ? tsMatch[2] : line;
+
+  let level: LogEntry['level'] = 'INFO';
+  if (
+    /Finished:\s*(FAILURE|ABORTED)|\b(ERROR|FATAL|Exception|OOMKilled)\b|exit code\s*-\d+|not found/i.test(
+      message
+    )
+  ) {
+    level = 'ERROR';
+  } else if (/Finished:\s*SUCCESS|BUILD SUCCESS|KANIKO_OK/i.test(message)) {
+    level = 'SUCCESS';
+  } else if (/\b(WARN|WARNING|UNSTABLE)\b|Finished:\s*UNSTABLE/i.test(message)) {
+    level = 'WARN';
+  } else if (/^(\[Pipeline\]|\+\s)/.test(message.trim())) {
+    level = 'CMD';
+  }
+
+  return { timestamp, level, message };
+}
+
+function parseJenkinsConsole(rawText: string): LogEntry[] {
+  if (!rawText) return [];
+  const lines = rawText.replace(/\r\n/g, '\n').split('\n');
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+  return lines.map(classifyJenkinsLine);
+}
+
+function splitConsoleByStage(rawText: string): Record<string, LogEntry[]> {
+  const map: Record<string, LogEntry[]> = {};
+  if (!rawText) return map;
+  const lines = rawText.replace(/\r\n/g, '\n').split('\n');
+  let currentStage = 'Pipeline Initialization';
+  for (const line of lines) {
+    const stageEnter = line.match(/\[Pipeline\]\s+\{\s+\(([^)]+)\)/);
+    if (stageEnter) {
+      currentStage = stageEnter[1].trim();
+    }
+    if (!map[currentStage]) map[currentStage] = [];
+    map[currentStage].push(classifyJenkinsLine(line));
+  }
+  return map;
+}
+
+function extractCauseLabel(build: JenkinsBuildSummary | null): string {
+  if (!build?.actions) return '';
+  for (const act of build.actions) {
+    if (act?.causes && act.causes.length > 0) {
+      return act.causes[0].shortDescription || '';
+    }
+  }
+  return '';
+}
+
 export const BranchLogsTab: React.FC<BranchLogsTabProps> = ({
+  pipelineId,
+  backendSynced,
   branchName,
   executions,
+  refreshSignal,
   onRunBranch,
 }) => {
+  const [jenkinsBuilds, setJenkinsBuilds] = useState<JenkinsBuildSummary[]>([]);
+  const [loadingBuilds, setLoadingBuilds] = useState<boolean>(false);
+  const [buildsError, setBuildsError] = useState<string | null>(null);
+  const [selectedBuildNum, setSelectedBuildNum] = useState<number | null>(null);
+  const topSeenBuildRef = useRef<number | null>(null);
+
+  const [consoleText, setConsoleText] = useState<string>('');
+  const [hasMoreConsole, setHasMoreConsole] = useState<boolean>(false);
+  const [loadingConsole, setLoadingConsole] = useState<boolean>(false);
+  const [wfStages, setWfStages] = useState<JenkinsWfStage[]>([]);
+  const nextStartRef = useRef<number>(0);
+
   const [selectedExecId, setSelectedExecId] = useState<string>(executions[0]?.id || '');
   const [viewMode, setViewMode] = useState<'complete' | 'step'>('complete');
   const [selectedStageId, setSelectedStageId] = useState<string>('');
   const [selectedStepId, setSelectedStepId] = useState<string>('');
+  const [selectedJenkinsStage, setSelectedJenkinsStage] = useState<string>('');
+
+  const canQueryBackend = Boolean(pipelineId && backendSynced !== false);
+
+  const fetchBuilds = useCallback(
+    async (silent = false) => {
+      if (!canQueryBackend || !pipelineId) return;
+      if (!silent) setLoadingBuilds(true);
+      try {
+        const res = await apiRequest<{ builds?: JenkinsBuildSummary[] }>(
+          `/api/pipelines/${pipelineId}/builds?branch=${encodeURIComponent(branchName)}`
+        );
+        const list = Array.isArray(res.builds) ? res.builds : [];
+        setJenkinsBuilds(list);
+        setBuildsError(null);
+        if (list.length > 0) {
+          const newestNum = list[0].number;
+          setSelectedBuildNum((prev) => {
+            if (prev === null) {
+              topSeenBuildRef.current = newestNum;
+              return newestNum;
+            }
+            if (topSeenBuildRef.current !== null && newestNum > topSeenBuildRef.current) {
+              topSeenBuildRef.current = newestNum;
+              return newestNum;
+            }
+            topSeenBuildRef.current = Math.max(topSeenBuildRef.current ?? 0, newestNum);
+            return list.some((b) => b.number === prev) ? prev : newestNum;
+          });
+        }
+      } catch (err: any) {
+        if (!silent) {
+          setBuildsError(err?.detail || err?.message || 'Failed to fetch Jenkins builds.');
+        }
+      } finally {
+        if (!silent) setLoadingBuilds(false);
+      }
+    },
+    [canQueryBackend, pipelineId, branchName]
+  );
+
+  useEffect(() => {
+    topSeenBuildRef.current = null;
+    setSelectedBuildNum(null);
+    setJenkinsBuilds([]);
+    void fetchBuilds(false);
+  }, [fetchBuilds]);
+
+  useEffect(() => {
+    if (refreshSignal) {
+      void fetchBuilds(true);
+    }
+  }, [refreshSignal, fetchBuilds]);
+
+  useEffect(() => {
+    if (!canQueryBackend) return;
+    const timer = window.setInterval(() => {
+      void fetchBuilds(true);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [canQueryBackend, fetchBuilds]);
+
+  const selectedJenkinsBuild = useMemo(
+    () => jenkinsBuilds.find((b) => b.number === selectedBuildNum) || jenkinsBuilds[0] || null,
+    [jenkinsBuilds, selectedBuildNum]
+  );
+
+  const loadConsoleAndStages = useCallback(
+    async (buildNum: number, reset: boolean) => {
+      if (!canQueryBackend || !pipelineId) return;
+      if (reset) {
+        setLoadingConsole(true);
+        nextStartRef.current = 0;
+      }
+      try {
+        const startOffset = reset ? 0 : nextStartRef.current;
+        const [logRes, detailRes] = await Promise.all([
+          apiRequest<{ text?: string; next_start?: number; has_more?: boolean }>(
+            `/api/pipelines/${pipelineId}/builds/${buildNum}/logs?branch=${encodeURIComponent(
+              branchName
+            )}&start=${startOffset}`
+          ),
+          apiRequest<{ wfapi_stages?: JenkinsWfStage[] }>(
+            `/api/pipelines/${pipelineId}/builds/${buildNum}?branch=${encodeURIComponent(branchName)}`
+          ).catch(() => ({ wfapi_stages: [] })),
+        ]);
+        const chunk = typeof logRes.text === 'string' ? logRes.text : '';
+        if (reset) {
+          setConsoleText(chunk);
+        } else if (chunk) {
+          setConsoleText((prev) => prev + chunk);
+        }
+        if (typeof logRes.next_start === 'number') {
+          nextStartRef.current = logRes.next_start;
+        }
+        setHasMoreConsole(Boolean(logRes.has_more));
+        if (Array.isArray(detailRes?.wfapi_stages)) {
+          setWfStages(detailRes.wfapi_stages);
+        }
+      } catch {
+        // Ignore transient errors while build is starting in queue
+      } finally {
+        if (reset) setLoadingConsole(false);
+      }
+    },
+    [canQueryBackend, pipelineId, branchName]
+  );
+
+  useEffect(() => {
+    if (!selectedJenkinsBuild) {
+      setConsoleText('');
+      setWfStages([]);
+      setHasMoreConsole(false);
+      return;
+    }
+    void loadConsoleAndStages(selectedJenkinsBuild.number, true);
+  }, [selectedJenkinsBuild?.number, loadConsoleAndStages]);
+
+  const prevBuildingRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!selectedJenkinsBuild) return;
+    const isRunning = Boolean(selectedJenkinsBuild.building || hasMoreConsole);
+    if (prevBuildingRef.current && !selectedJenkinsBuild.building) {
+      void loadConsoleAndStages(selectedJenkinsBuild.number, false);
+    }
+    prevBuildingRef.current = Boolean(selectedJenkinsBuild.building);
+
+    if (!isRunning) return;
+    const timer = window.setInterval(() => {
+      void loadConsoleAndStages(selectedJenkinsBuild.number, false);
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [selectedJenkinsBuild?.number, selectedJenkinsBuild?.building, hasMoreConsole, loadConsoleAndStages]);
+
+  const jenkinsConsoleEntries = useMemo(() => parseJenkinsConsole(consoleText), [consoleText]);
+  const stageLogMap = useMemo(() => splitConsoleByStage(consoleText), [consoleText]);
+
+  const jenkinsStageNames = useMemo(() => {
+    const names = wfStages.map((s) => s.name);
+    for (const k of Object.keys(stageLogMap)) {
+      if (!names.includes(k)) names.push(k);
+    }
+    return names;
+  }, [wfStages, stageLogMap]);
+
+  useEffect(() => {
+    if (jenkinsStageNames.length > 0 && !jenkinsStageNames.includes(selectedJenkinsStage)) {
+      setSelectedJenkinsStage(jenkinsStageNames[0]);
+    }
+  }, [jenkinsStageNames, selectedJenkinsStage]);
 
   const selectedExec = useMemo(
     () => executions.find((e) => e.id === selectedExecId) || executions[0] || null,
@@ -98,20 +366,204 @@ export const BranchLogsTab: React.FC<BranchLogsTabProps> = ({
     [activeStage, selectedStepId]
   );
 
+  if (jenkinsBuilds.length > 0 && selectedJenkinsBuild) {
+    const buildStatus = mapJenkinsStatus(selectedJenkinsBuild.result, selectedJenkinsBuild.building);
+    const causeLabel = extractCauseLabel(selectedJenkinsBuild);
+
+    return (
+      <div className="flex-1 overflow-y-auto p-6 space-y-4">
+        <div className="rounded-lg border border-[#232836] bg-[#121620] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div>
+              <label className="block text-[10px] uppercase tracking-wider text-[#7B859C] mb-1">
+                Jenkins Build ({branchName})
+              </label>
+              <select
+                value={selectedJenkinsBuild.number}
+                onChange={(e) => setSelectedBuildNum(Number(e.target.value))}
+                className="px-3 py-1.5 rounded-md bg-[#0B0D12] border border-[#283044] focus:border-[#00ADE4] focus:outline-none text-xs text-white font-mono"
+              >
+                {jenkinsBuilds.map((b) => (
+                  <option key={b.number} value={b.number}>
+                    #{b.number} — {b.building ? 'RUNNING' : b.result || 'UNKNOWN'} (
+                    {formatRelativeTime(new Date(b.timestamp).toISOString())})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="h-8 w-px bg-[#232836] hidden sm:block" />
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <StatusBadge status={buildStatus} />
+              <span className="inline-flex items-center gap-1 text-xs text-[#9BA5BA] font-mono tabular-nums">
+                <Clock className="w-3 h-3" />
+                <span>{formatDuration(selectedJenkinsBuild.duration || 0)}</span>
+              </span>
+              {causeLabel && (
+                <>
+                  <span className="text-xs text-[#7B859C]">·</span>
+                  <span className="text-xs text-[#9BA5BA] truncate max-w-[260px]" title={causeLabel}>
+                    {causeLabel}
+                  </span>
+                </>
+              )}
+              {(selectedJenkinsBuild.building || hasMoreConsole) && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#38C6F4]">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>Streaming live</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void fetchBuilds(false);
+                void loadConsoleAndStages(selectedJenkinsBuild.number, true);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#283044] bg-[#161B26] hover:bg-[#1E2434] text-xs font-medium text-[#D5DAE6] cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingConsole || loadingBuilds ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+
+            <div className="inline-flex items-center rounded-md bg-[#0B0D12] border border-[#232836] p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('complete')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                  viewMode === 'complete'
+                    ? 'bg-[#0278D5] text-white'
+                    : 'text-[#8C96AA] hover:text-white'
+                }`}
+              >
+                Complete Console Output
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('step')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                  viewMode === 'step'
+                    ? 'bg-[#0278D5] text-white'
+                    : 'text-[#8C96AA] hover:text-white'
+                }`}
+              >
+                Stage Logs
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {viewMode === 'complete' ? (
+          <LogViewer
+            logs={jenkinsConsoleEntries}
+            title={`Jenkins Console Output — ${branchName} #${selectedJenkinsBuild.number}`}
+            filename={`${branchName.replace(/\//g, '-')}-build-${selectedJenkinsBuild.number}-console.log`}
+          />
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-4 rounded-lg border border-[#232836] bg-[#121620] overflow-hidden flex flex-col max-h-[480px]">
+              <div className="px-4 py-2.5 border-b border-[#1E2332] bg-[#151A26] flex items-center gap-2">
+                <Layers className="w-3.5 h-3.5 text-[#38C6F4]" />
+                <span className="text-xs font-semibold text-white">Jenkins Stages</span>
+              </div>
+              <div className="p-2 overflow-y-auto space-y-1.5">
+                {jenkinsStageNames.length === 0 ? (
+                  <div className="p-4 text-xs text-[#6B768C] text-center">
+                    No stages reported yet for build #{selectedJenkinsBuild.number}.
+                  </div>
+                ) : (
+                  jenkinsStageNames.map((stageName) => {
+                    const wf = wfStages.find((s) => s.name === stageName);
+                    const isActive = selectedJenkinsStage === stageName;
+                    const st = wf?.status?.toUpperCase() || '';
+                    return (
+                      <button
+                        key={stageName}
+                        type="button"
+                        onClick={() => setSelectedJenkinsStage(stageName)}
+                        className={`w-full px-3 py-2.5 rounded-md border flex items-center justify-between text-left text-xs cursor-pointer transition-colors ${
+                          isActive
+                            ? 'border-[#0278D5] bg-[#0278D5]/20 text-white'
+                            : 'border-[#1E2434] bg-[#0E121A] text-[#9BA5BA] hover:bg-[#141925] hover:text-white'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {st === 'SUCCESS' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          ) : st === 'FAILED' ? (
+                            <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                          ) : st === 'IN_PROGRESS' ? (
+                            <Loader2 className="w-3.5 h-3.5 text-[#38C6F4] animate-spin shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-[#6B768C] shrink-0" />
+                          )}
+                          <span className="truncate font-medium">{stageName}</span>
+                        </div>
+                        <span className="text-[10px] font-mono text-[#7B859C] shrink-0 ml-2 tabular-nums">
+                          {wf?.durationMillis ? formatDuration(wf.durationMillis) : st || 'LOG'}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            <div className="lg:col-span-8">
+              <LogViewer
+                logs={stageLogMap[selectedJenkinsStage] || jenkinsConsoleEntries}
+                title={
+                  selectedJenkinsStage
+                    ? `${selectedJenkinsStage} — #${selectedJenkinsBuild.number}`
+                    : `Build #${selectedJenkinsBuild.number}`
+                }
+                filename={`${branchName.replace(/\//g, '-')}-${selectedJenkinsStage
+                  .toLowerCase()
+                  .replace(/\s+/g, '-')}-build-${selectedJenkinsBuild.number}.log`}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (executions.length === 0 || !selectedExec) {
     return (
       <div className="flex-1 overflow-y-auto p-6">
         <div className="max-w-3xl mx-auto rounded-xl border border-[#232836] bg-[#121620] p-10 text-center space-y-3">
           <div className="w-11 h-11 rounded-lg bg-[#161D2C] border border-[#263147] flex items-center justify-center mx-auto">
-            <Terminal className="w-5 h-5 text-[#38C6F4]" />
+            {loadingBuilds ? (
+              <Loader2 className="w-5 h-5 text-[#38C6F4] animate-spin" />
+            ) : (
+              <Terminal className="w-5 h-5 text-[#38C6F4]" />
+            )}
           </div>
           <h3 className="text-sm font-semibold text-white">
-            No execution logs recorded for branch "{branchName}"
+            {loadingBuilds
+              ? `Checking Jenkins builds for branch "${branchName}"...`
+              : `No Jenkins builds recorded yet for branch "${branchName}"`}
           </h3>
           <p className="text-xs text-[#8C96AA] max-w-md mx-auto">
-            Trigger a pipeline run on this branch to inspect stage-wise, step-wise, and complete console logs.
+            {buildsError
+              ? buildsError
+              : 'Click Save (which pushes and triggers Jenkins) or Run to execute this branch—live Jenkins console logs appear here automatically.'}
           </p>
-          <div className="pt-2">
+          <div className="pt-2 flex items-center justify-center gap-2">
+            {canQueryBackend && (
+              <button
+                type="button"
+                onClick={() => void fetchBuilds(false)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-[#283044] bg-[#161B26] hover:bg-[#1E2434] text-xs font-semibold text-[#D5DAE6] cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingBuilds ? 'animate-spin' : ''}`} />
+                <span>Refresh Jenkins Logs</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onRunBranch}
@@ -128,7 +580,6 @@ export const BranchLogsTab: React.FC<BranchLogsTabProps> = ({
 
   return (
     <div className="flex-1 overflow-y-auto p-6 space-y-4">
-      {/* Execution & View Selector Toolbar */}
       <div className="rounded-lg border border-[#232836] bg-[#121620] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <div>
@@ -197,7 +648,6 @@ export const BranchLogsTab: React.FC<BranchLogsTabProps> = ({
         />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* Left: Stage & Step Tree */}
           <div className="lg:col-span-4 rounded-lg border border-[#232836] bg-[#121620] overflow-hidden flex flex-col max-h-[480px]">
             <div className="px-4 py-2.5 border-b border-[#1E2332] bg-[#151A26] flex items-center gap-2">
               <Layers className="w-3.5 h-3.5 text-[#38C6F4]" />
@@ -233,7 +683,6 @@ export const BranchLogsTab: React.FC<BranchLogsTabProps> = ({
                           {stage.status}
                         </span>
                       </button>
-
                       <div className="divide-y divide-[#171C28]">
                         {stage.steps.map((step) => {
                           const isStepActive = activeStep?.stepId === step.stepId;
@@ -275,7 +724,6 @@ export const BranchLogsTab: React.FC<BranchLogsTabProps> = ({
             </div>
           </div>
 
-          {/* Right: Selected Step LogViewer */}
           <div className="lg:col-span-8">
             <LogViewer
               logs={activeStep?.logs || []}

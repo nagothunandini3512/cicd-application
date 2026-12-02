@@ -11,7 +11,6 @@ import {
   Download,
   Eye,
   GitBranch,
-  History,
   MoreVertical,
   Package,
   Play,
@@ -40,8 +39,6 @@ import {
   ContextualResourceTab,
 } from '../components/ContextualResourceModal';
 import { YAMLCodeEditor } from '../components/YAMLCodeEditor';
-import { DataTable, DataTableColumn } from '../components/DataTable';
-import { StatusBadge } from '../components/StatusBadge';
 import { useApp } from '../context/AppContext';
 import {
   APPLICATION_TYPE_METADATA,
@@ -55,7 +52,6 @@ import {
   BranchLanguage,
   GeneratedJenkinsfileRecord,
   Pipeline,
-  PipelineExecution,
   PipelineStage,
   PipelineStep,
   StageTemplate,
@@ -115,7 +111,7 @@ export const PipelineStudioPage: React.FC = () => {
   const [dirty, setDirty] = useState(false);
 
   const [studioTab, setStudioTab] = useState<
-    'visual' | 'yaml' | 'history' | 'logs' | 'sonarqube' | 'artifacts' | 'settings'
+    'visual' | 'yaml' | 'logs' | 'sonarqube' | 'artifacts' | 'settings'
   >('visual');
   const [codePreviewMode, setCodePreviewMode] = useState<'yaml' | 'jenkinsfile'>('yaml');
   const [conflictModalRecords, setConflictModalRecords] = useState<GeneratedJenkinsfileRecord[]>([]);
@@ -184,7 +180,6 @@ export const PipelineStudioPage: React.FC = () => {
     if (activeBranch) {
       if (
         requestedTab === 'yaml' ||
-        requestedTab === 'history' ||
         requestedTab === 'logs' ||
         requestedTab === 'sonarqube' ||
         requestedTab === 'artifacts'
@@ -718,38 +713,6 @@ export const PipelineStudioPage: React.FC = () => {
 
   // scopedExecutions moved cleanly above early return to satisfy React Hooks ordering
 
-  const execColumns: DataTableColumn<PipelineExecution>[] = [
-    {
-      key: 'num',
-      header: 'Execution',
-      render: (e) => (
-        <span className="font-mono font-semibold text-[#38C6F4] tabular-nums">
-          #{e.executionNumber}
-        </span>
-      ),
-    },
-    { key: 'status', header: 'Status', render: (e) => <StatusBadge status={e.status} /> },
-    {
-      key: 'branch',
-      header: 'Branch',
-      render: (e) => <span className="font-mono text-xs text-white">{e.branch}</span>,
-    },
-    { key: 'triggeredBy', header: 'Triggered By', render: (e) => e.triggeredBy },
-    {
-      key: 'duration',
-      header: 'Duration',
-      align: 'right',
-      render: (e) => <span className="font-mono tabular-nums">{formatDuration(e.durationMs)}</span>,
-    },
-    {
-      key: 'started',
-      header: 'Started',
-      align: 'right',
-      render: (e) => (
-        <span className="tabular-nums text-[#8C96AA]">{formatRelativeTime(e.startedAt)}</span>
-      ),
-    },
-  ];
 
   const repoDisplayName = extractRepoDisplayName(
     draft.multibranchConfig?.repoUrl || draft.singleBranchRepo?.repoUrl || draft.gitSource?.repoUrl,
@@ -1152,21 +1115,11 @@ export const PipelineStudioPage: React.FC = () => {
                   ? [
                       { id: 'visual', label: 'Visual', Icon: Eye },
                       { id: 'yaml', label: 'YAML / Jenkinsfile', Icon: Code2 },
-                      {
-                        id: 'history',
-                        label: `Execution History (${scopedExecutions.length})`,
-                        Icon: History,
-                      },
                       { id: 'logs', label: 'Logs', Icon: Terminal },
                     ]
                   : [
                       { id: 'visual', label: 'Visual', Icon: Eye },
                       { id: 'yaml', label: 'YAML / Jenkinsfile', Icon: Code2 },
-                      {
-                        id: 'history',
-                        label: `Execution History (${scopedExecutions.length})`,
-                        Icon: History,
-                      },
                       { id: 'logs', label: 'Logs', Icon: Terminal },
                       { id: 'sonarqube', label: 'SonarQube Results', Icon: ShieldCheck },
                       { id: 'artifacts', label: 'Artifacts', Icon: Package },
@@ -1174,11 +1127,7 @@ export const PipelineStudioPage: React.FC = () => {
                 : [
                     { id: 'visual', label: 'Visual', Icon: Eye },
                     { id: 'yaml', label: 'YAML / Jenkinsfile', Icon: Code2 },
-                    {
-                      id: 'history',
-                      label: `Execution History (${scopedExecutions.length})`,
-                      Icon: History,
-                    },
+                    { id: 'logs', label: 'Logs', Icon: Terminal },
                     { id: 'settings', label: 'Settings', Icon: Settings },
                   ]
               ).map((t) => {
@@ -1537,35 +1486,15 @@ export const PipelineStudioPage: React.FC = () => {
                 </div>
               )}
 
-              {/* Execution History Tab (Strictly scoped to branch in Branch Workspace) */}
-              {studioTab === 'history' && (
-                <div className="flex-1 overflow-y-auto p-6 space-y-3">
-                  {isBranchWorkspace && (
-                    <div className="text-xs text-[#8C96AA]">
-                      Showing builds for branch{' '}
-                      <span className="font-mono text-white">{activeBranch}</span>.
-                    </div>
-                  )}
-                  <DataTable
-                    data={scopedExecutions}
-                    columns={execColumns}
-                    rowKey={(e) => e.id}
-                    onRowClick={(e) => navigate(`/executions/${e.id}`)}
-                    emptyTitle={
-                      isBranchWorkspace
-                        ? `No builds recorded for branch "${activeBranch}"`
-                        : 'No executions recorded for this pipeline'
-                    }
-                    emptyDescription="Click Run in the top-right toolbar to execute this pipeline."
-                  />
-                </div>
-              )}
 
-              {/* Logs Tab (Strictly scoped to active branch) */}
-              {isBranchWorkspace && activeBranch && studioTab === 'logs' && (
+              {/* Logs Tab (Live Jenkins builds & console output for Save / GitHub push / Run) */}
+              {studioTab === 'logs' && (
                 <BranchLogsTab
-                  branchName={activeBranch}
+                  pipelineId={draft.id}
+                  backendSynced={draft.backendSynced}
+                  branchName={activeBranch || draft.singleBranchRepo?.branch || 'main'}
                   executions={scopedExecutions}
+                  refreshSignal={`${activePipelineTask?.id || ''}:${activePipelineTask?.status || ''}:${draft.updatedAt || ''}`}
                   onRunBranch={() => openRunModal(draft, activeBranch)}
                 />
               )}
