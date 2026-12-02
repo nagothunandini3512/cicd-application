@@ -403,7 +403,7 @@ export const STEP_CATALOG: StepCatalogEntry[] = [
       manifestFile: 'pyproject.toml',
       workingDirectory: '.',
       publishRegistry: 'nexus-pypi',
-      repoCredentialsRef: '<+secrets.getValue("nexus_publish_pwd")>',
+      repoCredentialsRef: '<+secrets.getValue("nexus-credentials")>',
       buildCommand: 'poetry publish -r nexus-pypi',
       timeout: '10m',
     },
@@ -493,8 +493,8 @@ export const STEP_CATALOG: StepCatalogEntry[] = [
       nodeVersion: '20',
       packageManager: 'npm',
       packageJsonPath: 'package.json',
-      publishRegistry: 'https://nexus.acme-internal.io/repository/npm-internal/',
-      repoCredentialsRef: '<+secrets.getValue("nexus_publish_pwd")>',
+      publishRegistry: '',
+      repoCredentialsRef: '<+secrets.getValue("nexus-credentials")>',
       buildCommand: 'npm publish',
       workingDirectory: '.',
       timeout: '8m',
@@ -554,6 +554,7 @@ export const STEP_CATALOG: StepCatalogEntry[] = [
     description: 'Analyze source code for vulnerabilities, bugs, security hotspots, and code quality metrics.',
     defaultConfig: {
       connectorRef: 'sonarqube_prod',
+      credentialsRef: '<+secrets.getValue("sonarqube-token")>',
       projectKey: 'my-service-key',
       projectName: 'My Service',
       sourceDirectory: 'src/',
@@ -570,6 +571,7 @@ export const STEP_CATALOG: StepCatalogEntry[] = [
     description: 'Poll SonarQube Quality Gate status independently after scan completion.',
     defaultConfig: {
       connectorRef: 'sonarqube_prod',
+      credentialsRef: '<+secrets.getValue("sonarqube-token")>',
       projectKey: 'my-service-key',
       qualityGateTimeout: '5m',
       failOnQualityGateError: true,
@@ -595,7 +597,7 @@ export const STEP_CATALOG: StepCatalogEntry[] = [
     label: 'Trivy Filesystem Scan',
     category: 'Vulnerability Scanning',
     stageTypes: ['Security'],
-    description: 'Invoke Jenkins shared library vars/trivyScan.groovy with scanType=fs to scan filesystem & dependencies.',
+    description: 'Run inline Trivy filesystem and dependency vulnerability scan.',
     defaultConfig: {
       scanType: 'fs',
       target: '.',
@@ -608,7 +610,7 @@ export const STEP_CATALOG: StepCatalogEntry[] = [
     label: 'Trivy Image Scan',
     category: 'Vulnerability Scanning',
     stageTypes: ['Security'],
-    description: 'Invoke Jenkins shared library vars/trivyScan.groovy with scanType=image to scan container images.',
+    description: 'Run inline Trivy container image vulnerability scan.',
     defaultConfig: {
       scanType: 'image',
       target: 'myapp:1.0',
@@ -658,10 +660,10 @@ export const STEP_CATALOG: StepCatalogEntry[] = [
       workingDirectory: '.',
       connectorRef: 'nexus_releases',
       nexusRepo: 'maven-releases',
-      nexusRepoUrl: 'https://nexus.acme-internal.io/repository/maven-releases/',
-      uploadCredentialsRef: '<+secrets.getValue("nexus_publish_pwd")>',
+      nexusRepoUrl: '',
+      uploadCredentialsRef: '<+secrets.getValue("nexus-credentials")>',
       mavenGoals: ['clean', 'deploy'],
-      mavenSettingsXml: 'settings.xml',
+      mavenSettingsXml: '',
       mavenProfiles: '',
       versionOverride: '',
       additionalArgs: '',
@@ -677,8 +679,8 @@ export const STEP_CATALOG: StepCatalogEntry[] = [
     defaultConfig: {
       connectorRef: 'nexus_releases',
       nexusRepo: 'maven-releases',
-      nexusRepoUrl: 'https://nexus.acme-internal.io/repository/maven-releases/',
-      uploadCredentialsRef: '<+secrets.getValue("nexus_publish_pwd")>',
+      nexusRepoUrl: '',
+      uploadCredentialsRef: '<+secrets.getValue("nexus-credentials")>',
       buildGradlePath: 'build.gradle',
       publishTask: 'publish',
       version: '1.0.0',
@@ -695,12 +697,12 @@ export const STEP_CATALOG: StepCatalogEntry[] = [
     defaultConfig: {
       connectorRef: 'nexus_releases',
       nexusRepo: 'raw-releases',
-      nexusRepoUrl: 'https://nexus.acme-internal.io/repository',
+      nexusRepoUrl: '',
       filePath: 'dist/bundle.zip',
       artifactName: 'service-bundle',
       version: '1.0.0',
       packaging: 'ZIP',
-      uploadCredentialsRef: '<+secrets.getValue("nexus_publish_pwd")>',
+      uploadCredentialsRef: '<+secrets.getValue("nexus-credentials")>',
       timeout: '10m',
     },
   },
@@ -713,7 +715,7 @@ export const STEP_CATALOG: StepCatalogEntry[] = [
     defaultConfig: {
       connectorRef: 'nexus_releases',
       nexusRepo: 'raw-releases',
-      nexusRepoUrl: 'https://nexus.acme-internal.io/repository',
+      nexusRepoUrl: '',
       artifactName: 'service-bundle',
       version: '1.0.0',
       packaging: 'ZIP',
@@ -756,7 +758,7 @@ export const STEP_CATALOG: StepCatalogEntry[] = [
       imageName: 'myapp',
       imageTag: '1.0',
       repository: 'myapp',
-      credentialsRef: '<+secrets.getValue("ghcr_push_token")>',
+      credentialsRef: '<+secrets.getValue("harbor-credentials")>',
       timeout: '10m',
     },
   },
@@ -1807,3 +1809,4 @@ export function applyInfraDefaultsToStep(
 
   return { ...step, config: nextConfig };
 }
+

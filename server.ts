@@ -1850,12 +1850,53 @@ async function createApp() {
           pRow.pipeline_type === 'Multibranch'
             ? `/job/${encodeURIComponent(pRow.identifier)}/job/${encodeURIComponent(branch)}`
             : `/job/${encodeURIComponent(pRow.identifier)}`;
-        const buildResp = await fetch(`${jenkinsUrl}${jobSegment}/buildWithParameters`, {
+
+        const headers: Record<string, string> = { Authorization: `Basic ${auth}` };
+        try {
+          const crumbResp = await fetch(`${jenkinsUrl}/crumbIssuer/api/json`, {
+            headers: { Authorization: `Basic ${auth}` },
+          });
+          if (crumbResp.ok) {
+            const crumbData = (await crumbResp.json()) as { crumbRequestField?: string; crumb?: string };
+            if (crumbData.crumbRequestField && crumbData.crumb) {
+              headers[crumbData.crumbRequestField] = crumbData.crumb;
+            }
+          }
+        } catch {
+          // Crumb issuer optional or disabled
+        }
+
+        const rawParams =
+          req.body?.parameters && typeof req.body.parameters === 'object' && !Array.isArray(req.body.parameters)
+            ? Object.entries(req.body.parameters as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null)
+            : [];
+        const hasParams = rawParams.length > 0;
+        const queryString = hasParams
+          ? `?${new URLSearchParams(rawParams.map(([k, v]) => [k, String(v)])).toString()}`
+          : '';
+
+        const primaryUrl = hasParams
+          ? `${jenkinsUrl}${jobSegment}/buildWithParameters${queryString}`
+          : `${jenkinsUrl}${jobSegment}/build`;
+        let buildResp = await fetch(primaryUrl, {
           method: 'POST',
-          headers: { Authorization: `Basic ${auth}` },
+          headers,
         });
+        if (buildResp.status === 400 && hasParams) {
+          const errText = await buildResp.text().catch(() => '');
+          if (errText.toLowerCase().includes('not parameterized')) {
+            buildResp = await fetch(`${jenkinsUrl}${jobSegment}/build`, {
+              method: 'POST',
+              headers,
+            });
+          }
+        }
         if (!buildResp.ok) {
-          throw new HttpError(502, `Jenkins returned ${buildResp.status} while triggering build.`);
+          const errBody = await buildResp.text().catch(() => '');
+          throw new HttpError(
+            502,
+            `Jenkins returned ${buildResp.status} while triggering build${errBody ? `: ${errBody.slice(0, 200)}` : '.'}`
+          );
         }
         const execId = makeId('exec');
         db.prepare(
@@ -2366,7 +2407,21 @@ async function createApp() {
     app.use(vite.middlewares);
   }
 
-  const port = Number(process.env.PORT || 3000);
+  const portArgIdx = process.argv.indexOf('--port');
+  const cliPort =
+    portArgIdx !== -1 && process.argv[portArgIdx + 1]
+      ? Number(process.argv[portArgIdx + 1])
+      : NaN;
+  const envPort = Number(process.env.PORT || '');
+  const nginxPort = Number(process.env.NGINX_PORT || '');
+  const defaultPort = Number(process.env.DEFAULT_APP_PORT || 3000) || 3000;
+  const port =
+    Number.isFinite(cliPort) && cliPort > 0
+      ? cliPort
+      : Number.isFinite(envPort) && envPort > 0 && envPort !== nginxPort
+      ? envPort
+      : defaultPort;
+
   app.listen(port, '0.0.0.0', () => {
     console.log(`DevForge server running on http://0.0.0.0:${port}`);
   });
@@ -2376,3 +2431,4 @@ createApp().catch((err) => {
   console.error('Failed to start server:', err);
   process.exit(1);
 });
+

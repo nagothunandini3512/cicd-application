@@ -21,6 +21,7 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { PipelineStep, StepCategory } from '../types/cicd';
 import { generateStepCommandPreview } from '../utils/commandGenerator';
 
@@ -90,6 +91,7 @@ export const StepCard: React.FC<StepCardProps> = ({
   onDragOver,
   onDrop,
 }) => {
+  const { provisionedNexusUrl: _provisionedNexusUrl } = useAuth();
   const preview = generateStepCommandPreview(step);
 
   return (
@@ -191,3 +193,4 @@ export const StepCard: React.FC<StepCardProps> = ({
     </div>
   );
 };
+

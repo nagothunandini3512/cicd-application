@@ -14,7 +14,7 @@ from app.models.pipeline import (
     PipelineCreationTask,
     WebhookMapping,
 )
-from app.models.subscription import Subscription
+from app.models.subscription import Subscription, ToolInstance
 from app.models.user import User
 from app.schemas.pipeline import (
     PipelineCreateAcceptedResponse,
@@ -325,6 +325,21 @@ def execute_pipeline_creation(db: Session, task_id: str) -> None:
             single_branch = branch_cfg.get("branch") or "main"
             branches_to_push = [single_branch]
 
+        nexus_inst = (
+            db.query(ToolInstance)
+            .filter(ToolInstance.subscription_id == sub.id, ToolInstance.tool_type == "nexus")
+            .first()
+        )
+        nexus_base_url = ""
+        if sub.namespace:
+            nexus_ns = f"{sub.namespace.lower().replace('_', '-')}-nexus"
+            nexus_base_url = f"http://nexus.{nexus_ns}.svc:8081"
+        if nexus_inst and nexus_inst.service_url and ".svc" in nexus_inst.service_url:
+            nexus_base_url = nexus_inst.service_url.rstrip("/")
+        elif not nexus_base_url and nexus_inst and nexus_inst.service_url:
+            if "127.0.0.1" not in nexus_inst.service_url and "localhost" not in nexus_inst.service_url:
+                nexus_base_url = nexus_inst.service_url.rstrip("/")
+
         generated_contents: Dict[str, Dict[str, str]] = {}
         for br in branches_to_push:
             br_jf_path = (
@@ -332,7 +347,11 @@ def execute_pipeline_creation(db: Session, task_id: str) -> None:
                 or pipeline.jenkinsfile_path
                 or "Jenkinsfile"
             )
-            content = generate_jenkinsfile_for_branch(pipeline.pipeline_configuration or {}, br)
+            content = generate_jenkinsfile_for_branch(
+                pipeline.pipeline_configuration or {},
+                br,
+                nexus_base_url=nexus_base_url,
+            )
             generated_contents[br] = {"path": br_jf_path, "content": content}
         _update_step(db, task, "generating_jenkinsfile", "COMPLETED", f"Generated {len(generated_contents)} Jenkinsfile(s)")
 
@@ -586,3 +605,4 @@ def retry_pipeline_task(
     task.celery_task_id = async_res.id
     db.commit()
     return to_task_response(task)
+

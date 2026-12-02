@@ -25,6 +25,35 @@ import { generateStepCommandPreview, getInlineCommand } from '../utils/commandGe
 import { instantiateStagesFromTemplateFolder } from '../data/stageTemplates';
 import { applyInfraDefaultsToStep } from '../data/stepCatalog';
 
+const JENKINS_CREDENTIAL_ID_ALIASES: Record<string, string> = {
+  nexus_publish_pwd: 'nexus-credentials',
+  nexus_deploy_token: 'nexus-credentials',
+  'nexus-credentials-id': 'nexus-credentials',
+  nexus_creds: 'nexus-credentials',
+  nexus_releases: 'nexus-credentials',
+  sonarqube_api_token: 'sonarqube-token',
+  sonarqube_token: 'sonarqube-token',
+  'sonar-creds': 'sonarqube-token',
+  sonarqube_prod: 'sonarqube-token',
+  ghcr_push_token: 'harbor-credentials',
+  docker_registry_password: 'harbor-credentials',
+  harbor_robot_secret: 'harbor-credentials',
+  'dockerhub-credentials': 'harbor-credentials',
+  dockerhub_registry: 'harbor-credentials',
+  docker_ghcr: 'harbor-credentials',
+  github_enterprise_pat: 'github-credentials',
+  github_pat_org: 'github-credentials',
+  'github-creds': 'github-credentials',
+};
+
+export function normalizeJenkinsCredentialId(raw?: string, fallback = ''): string {
+  const cleaned = (raw || '')
+    .replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1')
+    .trim();
+  if (!cleaned) return fallback;
+  return JENKINS_CREDENTIAL_ID_ALIASES[cleaned] || cleaned;
+}
+
 export function getBuildFileForTool(
   language: BranchLanguage,
   buildTool: BranchBuildTool
@@ -165,7 +194,7 @@ export function getDefaultsForLanguageTool(
         artifactId: repoBaseName,
         version: branch === 'main' ? '1.0.0' : `1.0.0-${slug}-SNAPSHOT`,
         packaging: 'JAR',
-        credentialsRef: '<+secrets.getValue("nexus_deploy_token")>',
+        credentialsRef: '<+secrets.getValue("nexus-credentials")>',
       },
     };
   }
@@ -189,7 +218,7 @@ export function getDefaultsForLanguageTool(
         artifactId: repoBaseName.replace(/-/g, '_'),
         version: branch === 'main' ? '1.0.0' : '0.1.0.dev0',
         packaging: 'WHL',
-        credentialsRef: '<+secrets.getValue("nexus_deploy_token")>',
+        credentialsRef: '<+secrets.getValue("nexus-credentials")>',
       },
     };
   }
@@ -210,7 +239,7 @@ export function getDefaultsForLanguageTool(
       artifactId: `@acme/${repoBaseName}`,
       version: branch === 'main' ? '1.0.0' : `1.0.0-${slug}.0`,
       packaging: 'TGZ',
-      credentialsRef: '<+secrets.getValue("nexus_deploy_token")>',
+      credentialsRef: '<+secrets.getValue("nexus-credentials")>',
     },
   };
 }
@@ -240,7 +269,7 @@ export function createDefaultContainerization(imageName: string): GlobalContaine
     registryConnectorRef: 'dockerhub_registry',
     registryUrl: 'registry.acme-cloud.io',
     repository: `platform/${safeName}`,
-    credentialsRef: '<+secrets.getValue("docker_registry_password")>',
+    credentialsRef: '<+secrets.getValue("harbor-credentials")>',
   };
 }
 
@@ -803,16 +832,72 @@ function renderStepGroovyLines(
     ];
   }
 
-  if (step.type === 'MavenDeployNexus' || step.type === 'NodePublish' || step.type === 'GradlePublishNexus' || step.type === 'PythonPublish') {
+  if (
+    step.type === 'MavenDeployNexus' ||
+    step.type === 'NodePublish' ||
+    step.type === 'GradlePublishNexus' ||
+    step.type === 'PythonPublish' ||
+    step.type === 'UploadGenericArtifact' ||
+    step.type === 'DownloadGenericArtifact'
+  ) {
     const pub = branchCfg?.artifactPublishing;
-    if (branchCfg && pub && !pub.enabled && !c.nexusRepo) {
+    if (
+      branchCfg &&
+      pub &&
+      !pub.enabled &&
+      !c.nexusRepo &&
+      step.type !== 'UploadGenericArtifact' &&
+      step.type !== 'DownloadGenericArtifact'
+    ) {
       return [`echo 'Artifact publishing disabled for branch ${escapeGroovySingle(branchCfg.branch)}'`];
     }
     const publishCmd = getInlineCommand(step, [], pub);
-    const execLine = formatInlineSh(publishCmd);
-    const credId = (c.uploadCredentialsRef || c.repoCredentialsRef || pub?.credentialsRef || '')
-      .replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1')
-      .trim();
+    const credId = normalizeJenkinsCredentialId(
+      c.uploadCredentialsRef || c.repoCredentialsRef || pub?.credentialsRef,
+      'nexus-credentials'
+    );
+
+    let finalCmd = publishCmd;
+    if (step.type === 'MavenDeployNexus') {
+      const rawSettings = (c.mavenSettingsXml || '').trim();
+      const usesGeneratedSettings =
+        !rawSettings || rawSettings === 'settings.xml' || rawSettings === 'nexus-config';
+      if (usesGeneratedSettings) {
+        const repoId = (c.nexusRepo?.trim() || 'maven-releases').replace(/[^A-Za-z0-9_.-]/g, '');
+        const serverIds = Array.from(new Set(['maven-releases', 'maven-snapshots', repoId].filter(Boolean)));
+        const serversXml = serverIds
+          .map(
+            (id) =>
+              `<server><id>${id}</id><username>\${env.NEXUS_USER}</username><password>\${env.NEXUS_PASS}</password></server>`
+          )
+          .join('');
+        const settingsXmlPayload = `<settings><servers>${serversXml}</servers></settings>`;
+        const mvnCmdWithSettings = publishCmd.replace(/^mvn\b/, 'mvn -s "$MAVEN_SETTINGS"');
+        const createTemp = `MAVEN_SETTINGS=$(mktemp); trap 'rm -f "$MAVEN_SETTINGS"' EXIT; printf '%s\\n' '${settingsXmlPayload}' > "$MAVEN_SETTINGS"`;
+        finalCmd =
+          rawSettings === 'settings.xml'
+            ? `if [ -f "settings.xml" ]; then MAVEN_SETTINGS="settings.xml"; else ${createTemp}; fi; ${mvnCmdWithSettings}`
+            : `${createTemp}; ${mvnCmdWithSettings}`;
+      }
+    } else if (publishCmd.includes('NEXUS_NETRC')) {
+      finalCmd = `NEXUS_NETRC=$(mktemp); trap 'rm -f "$NEXUS_NETRC"' EXIT; printf 'default login %s password %s\\n' "$NEXUS_USER" "$NEXUS_PASS" > "$NEXUS_NETRC"; ${publishCmd}`;
+    }
+
+    const formatNexusSh = (cmd: string): string => {
+      const trimmed = cmd.trim();
+      const withoutEnvTokens = trimmed.replace(/\$\{env\.(?:NEXUS_USER|NEXUS_PASS)\}/g, '');
+      if (/\$\{[A-Za-z0-9_.]+\}/.test(withoutEnvTokens)) {
+        const escaped = trimmed
+          .replace(/\\/g, '\\\\')
+          .replace(/"/g, '\\"')
+          .replace(/\$\{env\.(NEXUS_USER|NEXUS_PASS)\}/g, '\\${env.$1}')
+          .replace(/\$(?!\\?\{[A-Za-z0-9_.]+\})/g, '\\$');
+        return `sh "${escaped}"`;
+      }
+      return `sh '${escapeGroovySingle(trimmed)}'`;
+    };
+
+    const execLine = formatNexusSh(finalCmd);
     if (credId) {
       return [
         `withCredentials([usernamePassword(credentialsId: '${escapeGroovySingle(credId)}', usernameVariable: 'NEXUS_USER', passwordVariable: 'NEXUS_PASS')]) {`,
@@ -828,6 +913,26 @@ function renderStepGroovyLines(
     if (cont && !cont.enableDockerBuildAndTag && !c.imageName) {
       return [`echo 'Docker Build & Tag skipped by pipeline configuration'`];
     }
+    const imgName = c.imageName || cont?.imageName || pipeline?.identifier || 'app-image';
+    const imgTag = c.imageTag || branchCfg?.dockerImageTag || '${BUILD_NUMBER}';
+    const dockerfile = c.dockerfilePath?.trim() || 'Dockerfile';
+    const context = c.buildContext?.trim() || '.';
+    const hasPushStep = (pipeline?.stages || []).some((st) =>
+      (st.steps || []).some((s) => s.enabled !== false && s.type === 'DockerPush')
+    ) || (branchCfg?.stages || []).some((st) =>
+      (st.steps || []).some((s) => s.enabled !== false && s.type === 'DockerPush')
+    );
+    if (hasPushStep) {
+      return [
+        `echo 'Kaniko build configured: ${escapeGroovySingle(imgName)}:${escapeGroovySingle(imgTag)} (dockerfile=${escapeGroovySingle(dockerfile)}, context=${escapeGroovySingle(context)}) — executed in Docker Push step'`,
+      ];
+    }
+    const buildCmd = `/kaniko/executor --dockerfile=${dockerfile} --context=${context} --destination=${imgName}:${imgTag} --no-push`;
+    return [
+      `container('kaniko') {`,
+      `  sh '${escapeGroovySingle(buildCmd)}'`,
+      `}`,
+    ];
   }
 
   if (step.type === 'DockerPush') {
@@ -835,23 +940,42 @@ function renderStepGroovyLines(
     if (cont && !cont.enableDockerPush && !c.registryUrl && !c.imageName) {
       return [`echo 'Docker Push skipped by pipeline configuration'`];
     }
-    const pushCmd = getInlineCommand(step);
-    const execLine = formatInlineSh(pushCmd);
-    const credId = (c.credentialsRef || cont?.credentialsRef || '')
-      .replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1')
-      .trim();
     const regUrl = (c.registryUrl || cont?.registryUrl || 'docker.io')
       .replace(/^https?:\/\//, '')
       .replace(/\/+$/, '');
-    if (credId) {
-      return [
-        `withCredentials([usernamePassword(credentialsId: '${escapeGroovySingle(credId)}', usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASS')]) {`,
-        `  sh 'echo "$DOCKER_PASS" | docker login ${escapeGroovySingle(regUrl)} -u "$DOCKER_USER" --password-stdin'`,
-        `  ${execLine}`,
-        '}',
-      ];
-    }
-    return [execLine];
+    const customRepo = c.repository && c.repository !== 'myapp' ? c.repository : '';
+    const repo = customRepo || c.imageName || cont?.repository || pipeline?.identifier || 'platform/app';
+    const imgTag = c.imageTag || branchCfg?.dockerImageTag || '${BUILD_NUMBER}';
+    const credId = (c.credentialsRef || cont?.credentialsRef || 'harbor-credentials')
+      .replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
+    const allBranchSteps = [
+      ...(pipeline?.stages || []).flatMap((st) => st.steps || []),
+      ...(branchCfg?.stages || []).flatMap((st) => st.steps || []),
+    ];
+    const buildStepCfg = allBranchSteps.find(
+      (s) => s.enabled !== false && (s.type === 'DockerBuildAndTag' || s.type === 'ContainerImageBuild')
+    )?.config;
+    const mergedCfg = {
+      ...buildStepCfg,
+      ...c,
+      registryUrl: regUrl,
+      repository: repo,
+      imageName: repo,
+      imageTag: imgTag,
+    };
+    const kanikoCmd = getInlineCommand({ ...step, config: mergedCfg }).trim();
+    return [
+      `container('kaniko') {`,
+      `  withCredentials([usernamePassword(credentialsId: '${escapeGroovySingle(credId)}', usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASS')]) {`,
+      `    sh '''`,
+      `      mkdir -p /kaniko/.docker`,
+      `      AUTH=$(printf '%s:%s' "$DOCKER_USER" "$DOCKER_PASS" | base64 | tr -d '\\n')`,
+      `      printf '{"auths":{"%s":{"auth":"%s"}}}\\n' "${escapeGroovySingle(regUrl)}" "$AUTH" > /kaniko/.docker/config.json`,
+      `      ${escapeGroovySingle(kanikoCmd)}`,
+      `    '''`,
+      `  }`,
+      `}`,
+    ];
   }
 
   // Approvals
@@ -1121,7 +1245,7 @@ function renderStageGroovy(
         if (secretVars.length > 0) {
           const bindings = secretVars
             .map((v) => {
-              const secretId = v.value.replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
+              const secretId = normalizeJenkinsCredentialId(v.value);
               return `string(credentialsId: '${escapeGroovySingle(secretId)}', variable: '${escapeGroovySingle(v.key.trim())}')`;
             })
             .join(', ');
@@ -1140,7 +1264,7 @@ function renderStageGroovy(
     lines.push('      environment {');
     stage.envVariables.forEach((v) => {
       if (v.isSecret) {
-        const secretId = v.value.replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
+        const secretId = normalizeJenkinsCredentialId(v.value);
         lines.push(`        ${v.key} = credentials('${escapeGroovySingle(secretId)}')`);
       } else {
         lines.push(`        ${v.key} = '${escapeGroovySingle(v.value)}'`);
@@ -1193,11 +1317,10 @@ function resolveDockerEnvDefaults(
   const harborUrl = (pushCfg.registryUrl || cont?.registryUrl || 'docker.io')
     .replace(/^https?:\/\//, '')
     .replace(/\/+$/, '');
-  const harborCredentials = (
-    pushCfg.credentialsRef ||
-    cont?.credentialsRef ||
-    'dockerhub-credentials'
-  ).replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
+  const harborCredentials = normalizeJenkinsCredentialId(
+    pushCfg.credentialsRef || cont?.credentialsRef,
+    'harbor-credentials'
+  );
 
   return {
     imageName,
@@ -1222,6 +1345,10 @@ export function generateExecutableJenkinsfile(
   const version = (pipeline.currentConfigVersion || 0) + 1;
   const resolvedSequence = resolveBranchStageSequence(pipeline, branch);
   const dockerDefaults = resolveDockerEnvDefaults(resolvedSequence, branchCfg, pipeline);
+  const usesDocker = resolvedSequence
+    .filter((e) => e.enabled)
+    .flatMap((e) => e.stage.steps || [])
+    .some((s) => s.enabled !== false && (s.type === 'DockerBuildAndTag' || s.type === 'ContainerImageBuild' || s.type === 'DockerPush'));
   const activeEntries = resolvedSequence.filter((entry) => entry.enabled);
   const activeSteps = activeEntries.flatMap((entry) =>
     (entry.stage.steps || []).filter((s) => s.enabled !== false)
@@ -1256,9 +1383,10 @@ export function generateExecutableJenkinsfile(
   envMap.set('PIPELINE_MODE', { value: mode });
   envMap.set('TARGET_BRANCH', { value: branch });
   if (usesSonar) {
-    const sonarCredId = (
-      sonarStep?.config?.credentialsRef || 'sonarqube-token'
-    ).replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
+    const sonarCredId = normalizeJenkinsCredentialId(
+      sonarStep?.config?.credentialsRef,
+      'sonarqube-token'
+    );
     if (!envMap.has('SONARQUBE_SERVER')) {
       envMap.set('SONARQUBE_SERVER', { value: 'sonar-server' });
     }
@@ -1316,7 +1444,27 @@ export function generateExecutableJenkinsfile(
     `// ============================================================================`,
     ``,
     `pipeline {`,
-    `  agent any`,
+    ...(usesDocker
+      ? [
+          `  agent {`,
+          `    kubernetes {`,
+          `      yaml '''`,
+          `apiVersion: v1`,
+          `kind: Pod`,
+          `spec:`,
+          `  containers:`,
+          `    - name: kaniko`,
+          `      image: gcr.io/kaniko-project/executor:debug`,
+          `      command:`,
+          `        - /busybox/sh`,
+          `        - -c`,
+          `        - "mkdir -p /bin && ln -sf /busybox/sh /bin/sh && sleep 99d"`,
+          `      tty: true`,
+          `'''`,
+          `    }`,
+          `  }`,
+        ]
+      : [`  agent any`]),
     ...(usesMaven ? [``, `  tools {`, `    maven 'maven3'`, `  }`] : []),
     ``,
     `  options {`,
@@ -1328,7 +1476,7 @@ export function generateExecutableJenkinsfile(
     `  environment {`,
     ...Array.from(envMap.entries()).map(([k, info]) => {
       if (info.isSecret) {
-        const secretId = info.value.replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
+        const secretId = normalizeJenkinsCredentialId(info.value);
         return `    ${k} = credentials('${escapeGroovySingle(secretId)}')`;
       }
       return `    ${k} = "${escapeGroovyDouble(info.value)}"`;
@@ -1887,3 +2035,4 @@ export function buildExecutionConfigSnapshot(
     artifactPublishing: branchCfg?.artifactPublishing,
   };
 }
+

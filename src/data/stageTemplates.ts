@@ -218,7 +218,7 @@ const seedJavaArtifactStage: PipelineStage = {
       ...buildConfiguredStep('MavenDeployNexus', 'Nexus Maven Publish', {
         connectorRef: 'nexus_releases',
         nexusRepo: 'maven-releases',
-        nexusRepoUrl: 'https://nexus.company.com/repository/maven-releases/',
+        nexusRepoUrl: '',
         mavenGoals: ['clean', 'deploy'],
       }),
       id: 'stpl_java_step_nexus',
@@ -473,3 +473,4 @@ export const INITIAL_STAGE_TEMPLATES: StageTemplate[] = [
     updatedAt: seedNow,
   },
 ];
+

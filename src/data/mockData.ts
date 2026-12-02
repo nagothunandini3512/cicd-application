@@ -348,10 +348,10 @@ export const INITIAL_CONNECTORS: Connector[] = [
     status: 'Connected',
     lastTestedAt: hoursAgo(5),
     config: {
-      nexusUrl: 'https://nexus.acme-internal.io',
+      nexusUrl: 'http://nexus.nexus.svc:8081',
       version: '3.x',
-      username: 'nexus-publisher',
-      passwordRef: '<+secrets.getValue("nexus_publish_pwd")>',
+      username: 'jenkins-publisher',
+      passwordRef: '<+secrets.getValue("nexus-credentials")>',
     },
     createdAt: daysAgo(95),
   },
@@ -870,3 +870,4 @@ export const INITIAL_ACTIVITIES: ActivityEvent[] = [
     timestamp: hoursAgo(2),
   },
 ];
+

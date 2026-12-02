@@ -13,6 +13,7 @@ from app.schemas.subscription import (
 )
 from app.security import get_current_user
 from app.services.subscription_service import (
+    build_tool_availability,
     create_subscription_and_enqueue,
     get_current_subscription_status,
 )
@@ -72,14 +73,5 @@ def get_current_tools(
         .order_by(ToolInstance.tool_type.asc())
         .all()
     )
-    return [
-        ToolAvailabilityResponse(
-            tool_type=t.tool_type,
-            instance_name=t.instance_name,
-            status=t.status,
-            version=t.version,
-            last_health_check=t.last_health_check,
-            created_at=t.created_at,
-        )
-        for t in tools
-    ]
+    return [build_tool_availability(t, sub.namespace) for t in tools]
+

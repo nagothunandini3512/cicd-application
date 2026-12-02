@@ -41,6 +41,8 @@ class ToolAvailabilityResponse(BaseModel):
     instance_name: str
     status: str
     version: Optional[str] = None
+    service_url: Optional[str] = None
+    internal_service_url: Optional[str] = None
     last_health_check: Optional[datetime] = None
     created_at: datetime
 
@@ -56,3 +58,4 @@ class SubscriptionStatusResponse(BaseModel):
     latest_task_status: Optional[str] = None
     sanitized_error: Optional[str] = None
     tools: List[ToolAvailabilityResponse]
+

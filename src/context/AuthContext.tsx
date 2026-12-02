@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiRequest, setAccessToken } from '../services/apiClient';
+import { computeTenantNexusBaseUrl, setTenantNexusBaseUrl } from '../utils/nexusUrl';
 
 export interface AuthUser {
   id: string;
@@ -28,6 +29,8 @@ export interface ToolAvailabilityItem {
   instance_name: string;
   status: string;
   version?: string | null;
+  service_url?: string | null;
+  internal_service_url?: string | null;
   last_health_check?: string | null;
   created_at: string;
 }
@@ -50,6 +53,8 @@ interface MeResponsePayload {
 interface AuthContextValue {
   user: AuthUser | null;
   subscription: AuthSubscription | null;
+  tools: ToolAvailabilityItem[];
+  provisionedNexusUrl: string;
   redirectTo: string;
   loading: boolean;
   isAuthenticated: boolean;
@@ -72,8 +77,25 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [subscription, setSubscription] = useState<AuthSubscription | null>(null);
+  const [tools, setTools] = useState<ToolAvailabilityItem[]>([]);
   const [redirectTo, setRedirectTo] = useState<string>('/');
   const [loading, setLoading] = useState<boolean>(true);
+
+  const provisionedNexusUrl = computeTenantNexusBaseUrl(subscription?.namespace, tools);
+  setTenantNexusBaseUrl(provisionedNexusUrl);
+
+  const loadSubscriptionTools = useCallback(async (sub: AuthSubscription | null) => {
+    if (!sub || sub.status !== 'ACTIVE') {
+      setTools([]);
+      return;
+    }
+    try {
+      const list = await apiRequest<ToolAvailabilityItem[]>('/api/subscriptions/current/tools');
+      setTools(Array.isArray(list) ? list : []);
+    } catch {
+      setTools([]);
+    }
+  }, []);
 
   const refreshSession = useCallback(async (): Promise<MeResponsePayload | null> => {
     try {
@@ -81,32 +103,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(me.user);
       setSubscription(me.subscription);
       setRedirectTo(me.redirect_to);
+      void loadSubscriptionTools(me.subscription);
       return me;
     } catch {
       setUser(null);
       setSubscription(null);
+      setTools([]);
       setRedirectTo('/');
       return null;
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadSubscriptionTools]);
 
   useEffect(() => {
     refreshSession();
   }, [refreshSession]);
 
-  const login = useCallback(async (username: string, password: string) => {
-    const res = await apiRequest<AuthResponsePayload>('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ username, password }),
-    });
-    setAccessToken(res.access_token);
-    setUser(res.user);
-    setSubscription(res.subscription);
-    setRedirectTo(res.redirect_to);
-    return res;
-  }, []);
+  const login = useCallback(
+    async (username: string, password: string) => {
+      const res = await apiRequest<AuthResponsePayload>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      });
+      setAccessToken(res.access_token);
+      setUser(res.user);
+      setSubscription(res.subscription);
+      setRedirectTo(res.redirect_to);
+      void loadSubscriptionTools(res.subscription);
+      return res;
+    },
+    [loadSubscriptionTools]
+  );
 
   const register = useCallback(
     async (payload: {
@@ -124,6 +152,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAccessToken(res.access_token);
       setUser(res.user);
       setSubscription(res.subscription);
+      setTools([]);
       setRedirectTo(res.redirect_to);
       return res;
     },
@@ -139,6 +168,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAccessToken(null);
       setUser(null);
       setSubscription(null);
+      setTools([]);
+      setTenantNexusBaseUrl('');
       setRedirectTo('/');
     }
   }, []);
@@ -148,6 +179,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         user,
         subscription,
+        tools,
+        provisionedNexusUrl,
         redirectTo,
         loading,
         isAuthenticated: Boolean(user),
@@ -168,3 +201,4 @@ export function useAuth(): AuthContextValue {
   if (!ctx) throw new Error('useAuth must be used within AuthProvider');
   return ctx;
 }
+

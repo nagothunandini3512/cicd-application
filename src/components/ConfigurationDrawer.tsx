@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
 import { STAGE_METADATA } from '../data/stepCatalog';
 import {
   KeyValuePair,
@@ -20,6 +21,11 @@ import {
 } from '../types/cicd';
 import { generateStepCommandPreview } from '../utils/commandGenerator';
 import { slugifyIdentifier } from '../utils/formatters';
+import {
+  isPlaceholderNexusUrl,
+  resolveNexusRepoUrl,
+  rewritePlaceholderNexusUrl,
+} from '../utils/nexusUrl';
 import { ContextualResourceTab } from './ContextualResourceModal';
 
 interface ConfigurationDrawerProps {
@@ -78,6 +84,7 @@ export const ConfigurationDrawer: React.FC<ConfigurationDrawerProps> = ({
   onOpenResources,
 }) => {
   const { state } = useApp();
+  const { provisionedNexusUrl } = useAuth();
   const [activeTab, setActiveTab] = useState<DrawerTab>('config');
   const [draftStage, setDraftStage] = useState<PipelineStage | null>(null);
   const [draftStep, setDraftStep] = useState<PipelineStep | null>(null);
@@ -313,17 +320,6 @@ export const ConfigurationDrawer: React.FC<ConfigurationDrawerProps> = ({
             </div>
             <pre className="p-2.5 rounded bg-[#07090E] border border-[#1E2434] text-[11px] font-mono text-emerald-300 whitespace-pre-wrap break-all">
               {preview.jenkinsCommandBlock}
-            </pre>
-          </div>
-        )}
-
-        {preview.sharedLibraryCall && (
-          <div>
-            <div className="text-[11px] font-medium text-[#8C96AA] mb-1">
-              Jenkins Shared Library Call ({preview.sharedLibraryFile || 'Jenkins-shared-Library'})
-            </div>
-            <pre className="p-2.5 rounded bg-[#07090E] border border-[#1E2434] text-[11px] font-mono text-amber-300 whitespace-pre-wrap break-all">
-              {preview.sharedLibraryCall}
             </pre>
           </div>
         )}
@@ -570,7 +566,7 @@ export const ConfigurationDrawer: React.FC<ConfigurationDrawerProps> = ({
                     type="text"
                     value={c.repoCredentialsRef || ''}
                     onChange={(e) => updateStepCfg('repoCredentialsRef', e.target.value)}
-                    placeholder='<+secrets.getValue("nexus_publish_pwd")>'
+                    placeholder='<+secrets.getValue("nexus-credentials")>'
                     className={monoInputCls}
                   />
                 </div>
@@ -918,8 +914,13 @@ export const ConfigurationDrawer: React.FC<ConfigurationDrawerProps> = ({
                   <label className={labelCls}>Registry URL</label>
                   <input
                     type="text"
-                    value={c.publishRegistry || ''}
+                    value={
+                      isPlaceholderNexusUrl(c.publishRegistry)
+                        ? rewritePlaceholderNexusUrl(c.publishRegistry, provisionedNexusUrl)
+                        : c.publishRegistry || ''
+                    }
                     onChange={(e) => updateStepCfg('publishRegistry', e.target.value)}
+                    placeholder={`${provisionedNexusUrl}/repository/npm-internal/`}
                     className={monoInputCls}
                   />
                 </div>
@@ -1287,11 +1288,18 @@ export const ConfigurationDrawer: React.FC<ConfigurationDrawerProps> = ({
                 <label className={labelCls}>Nexus Repository URL</label>
                 <input
                   type="text"
-                  value={c.nexusRepoUrl || ''}
+                  value={
+                    isPlaceholderNexusUrl(c.nexusRepoUrl)
+                      ? rewritePlaceholderNexusUrl(c.nexusRepoUrl, provisionedNexusUrl)
+                      : c.nexusRepoUrl || ''
+                  }
                   onChange={(e) => updateStepCfg('nexusRepoUrl', e.target.value)}
-                  placeholder="https://nexus.acme-internal.io/repository/maven-releases/"
+                  placeholder={resolveNexusRepoUrl('', c.nexusRepo || 'maven-releases', provisionedNexusUrl, true)}
                   className={monoInputCls}
                 />
+                <p className="text-[11px] text-[#7D879E] mt-1 font-mono">
+                  Defaults to Ansible-provisioned Nexus: {resolveNexusRepoUrl('', c.nexusRepo || 'maven-releases', provisionedNexusUrl, true)}
+                </p>
               </div>
               <div>
                 <div className="flex items-center justify-between mb-1.5">
@@ -1304,7 +1312,7 @@ export const ConfigurationDrawer: React.FC<ConfigurationDrawerProps> = ({
                   type="text"
                   value={c.uploadCredentialsRef || ''}
                   onChange={(e) => updateStepCfg('uploadCredentialsRef', e.target.value)}
-                  placeholder='<+secrets.getValue("nexus_publish_pwd")>'
+                  placeholder='<+secrets.getValue("nexus-credentials")>'
                   className={monoInputCls}
                 />
               </div>
@@ -1328,11 +1336,12 @@ export const ConfigurationDrawer: React.FC<ConfigurationDrawerProps> = ({
                   />
                 </div>
                 <div>
-                  <label className={labelCls}>settings.xml Path</label>
+                  <label className={labelCls}>settings.xml Path (optional)</label>
                   <input
                     type="text"
-                    value={c.mavenSettingsXml || 'settings.xml'}
+                    value={c.mavenSettingsXml || ''}
                     onChange={(e) => updateStepCfg('mavenSettingsXml', e.target.value)}
+                    placeholder="Auto-generated from nexus-credentials (or e.g. settings.xml)"
                     className={monoInputCls}
                   />
                 </div>
@@ -1414,10 +1423,18 @@ export const ConfigurationDrawer: React.FC<ConfigurationDrawerProps> = ({
               <label className={labelCls}>Repository URL</label>
               <input
                 type="text"
-                value={c.nexusRepoUrl || ''}
+                value={
+                  isPlaceholderNexusUrl(c.nexusRepoUrl)
+                    ? rewritePlaceholderNexusUrl(c.nexusRepoUrl, provisionedNexusUrl)
+                    : c.nexusRepoUrl || ''
+                }
                 onChange={(e) => updateStepCfg('nexusRepoUrl', e.target.value)}
+                placeholder={resolveNexusRepoUrl('', c.nexusRepo || 'maven-releases', provisionedNexusUrl, true)}
                 className={monoInputCls}
               />
+              <p className="text-[11px] text-[#7D879E] mt-1 font-mono">
+                Defaults to Ansible-provisioned Nexus: {resolveNexusRepoUrl('', c.nexusRepo || 'maven-releases', provisionedNexusUrl, true)}
+              </p>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -1517,10 +1534,18 @@ export const ConfigurationDrawer: React.FC<ConfigurationDrawerProps> = ({
               <label className={labelCls}>Repository URL</label>
               <input
                 type="text"
-                value={c.nexusRepoUrl || ''}
+                value={
+                  isPlaceholderNexusUrl(c.nexusRepoUrl)
+                    ? rewritePlaceholderNexusUrl(c.nexusRepoUrl, provisionedNexusUrl)
+                    : c.nexusRepoUrl || ''
+                }
                 onChange={(e) => updateStepCfg('nexusRepoUrl', e.target.value)}
+                placeholder={resolveNexusRepoUrl('', c.nexusRepo || 'raw-releases', provisionedNexusUrl, false)}
                 className={monoInputCls}
               />
+              <p className="text-[11px] text-[#7D879E] mt-1 font-mono">
+                Defaults to Ansible-provisioned Nexus: {resolveNexusRepoUrl('', c.nexusRepo || 'raw-releases', provisionedNexusUrl, false)}
+              </p>
             </div>
             <div className="grid grid-cols-3 gap-2.5">
               <div>
@@ -1791,7 +1816,7 @@ export const ConfigurationDrawer: React.FC<ConfigurationDrawerProps> = ({
                   type="text"
                   value={c.credentialsRef || ''}
                   onChange={(e) => updateStepCfg('credentialsRef', e.target.value)}
-                  placeholder='<+secrets.getValue("ghcr_push_token")>'
+                  placeholder='<+secrets.getValue("harbor-credentials")>'
                   className={monoInputCls}
                 />
               </div>
@@ -3130,3 +3155,4 @@ export const ConfigurationDrawer: React.FC<ConfigurationDrawerProps> = ({
     </div>
   );
 };
+

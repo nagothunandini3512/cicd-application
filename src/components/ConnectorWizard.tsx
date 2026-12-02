@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { CheckCircle2, Loader2, PlugZap, ShieldCheck, X } from 'lucide-react';
 import { Connector, ConnectorType } from '../types/cicd';
 import { createId, slugifyIdentifier } from '../utils/formatters';
+import { getTenantNexusBaseUrl } from '../utils/nexusUrl';
 
 interface ConnectorWizardProps {
   initialConnector?: Connector | null;
@@ -56,7 +57,7 @@ export const ConnectorWizard: React.FC<ConnectorWizardProps> = ({
       AWS: { authMethod: 'IAMRoleARN', iamRoleArn: 'arn:aws:iam::482910384712:role/HarnessDeployer', region: 'us-east-1', jenkinsCredentialsId: 'aws-prod-credentials', accessKeyId: '', secretKey: '' },
       Kubernetes: { authMethod: 'Kubeconfig', clusterEndpoint: 'https://eks-prod.acme-internal.io', namespace: 'payments-prod', kubeconfigSecret: '' },
       DockerRegistry: { registryUrl: 'https://ghcr.io', username: '', passwordSecret: '' },
-      Nexus: { nexusUrl: 'https://nexus.acme-internal.io', version: '3.x', username: '', passwordSecret: '' },
+      Nexus: { nexusUrl: getTenantNexusBaseUrl(), version: '3.x', username: '', passwordSecret: '' },
       SonarQube: { serverUrl: 'https://sonarqube.acme-internal.io', tokenSecret: '' },
       Jenkins: { jenkinsUrl: 'https://jenkins.acme-internal.io', username: '', tokenSecret: '' },
       ArgoCD: { serverUrl: 'https://argocd.acme-internal.io', tokenSecret: '' },
@@ -498,3 +499,4 @@ export const ConnectorWizard: React.FC<ConnectorWizardProps> = ({
     </div>
   );
 };
+

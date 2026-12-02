@@ -4,12 +4,11 @@ import {
   Connector,
   PipelineStep,
 } from '../types/cicd';
+import { resolveNexusRepoUrl, rewritePlaceholderNexusUrl } from './nexusUrl';
 
 export interface CommandPreviewResult {
   command: string;
   jenkinsCommandBlock?: string;
-  sharedLibraryCall?: string;
-  sharedLibraryFile?: string;
   notes?: string;
   missingRequired: string[];
   requiresBackendNote?: string;
@@ -122,8 +121,8 @@ export function getInlineCommand(
     case 'PythonPublish': {
       if (c.buildCommand?.trim()) return c.buildCommand.trim();
       if (c.nexusRepoUrl || branchArtifact?.repositoryName) {
-        const repoUrl = (c.nexusRepoUrl || 'https://nexus.acme-cloud.io/repository').replace(/\/+$/, '');
         const repoName = c.nexusRepo || branchArtifact?.repositoryName || 'pypi-internal';
+        const repoUrl = resolveNexusRepoUrl(c.nexusRepoUrl, repoName, undefined, false).replace(/\/+$/, '');
         return renderTemplate('PythonPublish_Nexus', {
           NEXUS_REPO_URL: repoUrl,
           NEXUS_REPO: repoName,
@@ -169,14 +168,14 @@ export function getInlineCommand(
         ? renderTemplate('NodePackageCreation_Yarn', {})
         : renderTemplate('NodePackageCreation', {});
 
-    case 'NodePublish':
-      return (
-        c.buildCommand?.trim() ||
-        renderTemplate('NodePublish', {
-          NODE_PKG_MGR: c.packageManager === 'yarn' ? 'yarn' : 'npm',
-          REGISTRY_FLAG: c.publishRegistry ? `--registry ${c.publishRegistry}` : '',
-        })
-      );
+    case 'NodePublish': {
+      if (c.buildCommand?.trim()) return c.buildCommand.trim();
+      const registry = rewritePlaceholderNexusUrl(c.publishRegistry);
+      return renderTemplate('NodePublish', {
+        NODE_PKG_MGR: c.packageManager === 'yarn' ? 'yarn' : 'npm',
+        REGISTRY_FLAG: registry ? `--registry ${registry}` : '',
+      });
+    }
 
     // ========================
     // TRIVY & SONARQUBE & SAST
@@ -236,14 +235,18 @@ export function getInlineCommand(
     // ========================
     case 'MavenDeployNexus': {
       const goals = c.mavenGoals && c.mavenGoals.length > 0 ? c.mavenGoals : ['clean', 'deploy'];
-      const repoId = c.nexusRepo?.trim() || 'nexus-releases';
+      const repoId = c.nexusRepo?.trim() || branchArtifact?.repositoryName || 'maven-releases';
+      const rawSettings = c.mavenSettingsXml?.trim() || '';
+      const hasCustomSettings =
+        Boolean(rawSettings) && rawSettings !== 'settings.xml' && rawSettings !== 'nexus-config';
+      const resolvedRepoUrl = resolveNexusRepoUrl(c.nexusRepoUrl, repoId, undefined, true);
       return renderTemplate('MavenDeployNexus', {
         POM_FLAG: c.pomPath?.trim() && c.pomPath.trim() !== 'pom.xml' ? `-f ${c.pomPath.trim()}` : '',
-        SETTINGS_FLAG: c.mavenSettingsXml?.trim() ? `-s ${c.mavenSettingsXml.trim()}` : '',
+        SETTINGS_FLAG: hasCustomSettings ? `-s ${rawSettings}` : '',
         PROFILES_FLAG: c.mavenProfiles?.trim() ? `-P${c.mavenProfiles.trim()}` : '',
         REVISION_FLAG: c.versionOverride?.trim() ? `-Drevision=${c.versionOverride.trim()}` : '',
-        ALT_REPO_FLAG: c.nexusRepoUrl?.trim()
-          ? `-DaltDeploymentRepository=${repoId}::default::${c.nexusRepoUrl.trim()}`
+        ALT_REPO_FLAG: resolvedRepoUrl
+          ? `-DaltDeploymentRepository=${repoId}::default::${resolvedRepoUrl}`
           : '',
         ADDITIONAL_ARGS: c.additionalArgs?.trim() || '',
         MAVEN_GOALS: goals.join(' '),
@@ -251,8 +254,9 @@ export function getInlineCommand(
     }
 
     case 'GradlePublishNexus': {
-      const repoName = c.nexusRepo?.trim() || branchArtifact?.repositoryName || '';
+      const repoName = c.nexusRepo?.trim() || branchArtifact?.repositoryName || 'maven-releases';
       const version = c.version?.trim() || branchArtifact?.version || '';
+      const resolvedRepoUrl = resolveNexusRepoUrl(c.nexusRepoUrl, repoName, undefined, true);
       return renderTemplate('GradlePublishNexus', {
         BUILD_FILE_FLAG:
           c.buildGradlePath?.trim() && c.buildGradlePath.trim() !== 'build.gradle'
@@ -260,15 +264,15 @@ export function getInlineCommand(
             : '',
         NEXUS_REPO_FLAG: repoName ? `-PnexusRepo=${repoName}` : '',
         VERSION_FLAG: version ? `-Pversion=${version}` : '',
-        NEXUS_URL_FLAG: c.nexusRepoUrl?.trim() ? `-PnexusUrl=${c.nexusRepoUrl.trim()}` : '',
+        NEXUS_URL_FLAG: resolvedRepoUrl ? `-PnexusUrl=${resolvedRepoUrl}` : '',
         ADDITIONAL_ARGS: c.additionalArgs?.trim() || '',
         PUBLISH_TASK: c.publishTask?.trim() || 'publish',
       });
     }
 
     case 'UploadGenericArtifact': {
-      const repoUrl = (c.nexusRepoUrl?.trim() || 'https://nexus.acme-internal.io/repository').replace(/\/+$/, '');
       const repo = c.nexusRepo?.trim() || 'raw-releases';
+      const repoUrl = resolveNexusRepoUrl(c.nexusRepoUrl, repo, undefined, false).replace(/\/+$/, '');
       const ver = c.version?.trim() || '1.0.0';
       const name = c.artifactName?.trim() || 'bundle';
       const ext = (c.packaging || 'ZIP').toLowerCase();
@@ -279,8 +283,8 @@ export function getInlineCommand(
     }
 
     case 'DownloadGenericArtifact': {
-      const repoUrl = (c.nexusRepoUrl?.trim() || 'https://nexus.acme-internal.io/repository').replace(/\/+$/, '');
       const repo = c.nexusRepo?.trim() || 'raw-releases';
+      const repoUrl = resolveNexusRepoUrl(c.nexusRepoUrl, repo, undefined, false).replace(/\/+$/, '');
       const ver = c.version?.trim() || '1.0.0';
       const name = c.artifactName?.trim() || 'bundle';
       const ext = (c.packaging || 'ZIP').toLowerCase();
@@ -294,29 +298,8 @@ export function getInlineCommand(
     // DOCKER
     // ========================
     case 'DockerBuildAndTag': {
-      const buildArgsFlags = c.buildArgs?.trim()
-        ? c.buildArgs
-            .split(',')
-            .map((a) => a.trim())
-            .filter(Boolean)
-            .map((a) => `--build-arg ${a}`)
-            .join(' ')
-        : '';
-      const cacheFlag =
-        c.buildCache === 'no-cache'
-          ? '--no-cache'
-          : c.buildCache === 'cache-from' && c.cacheRepo?.trim()
-          ? `--cache-from ${c.cacheRepo.trim()}`
-          : '';
       return renderTemplate('DockerBuildAndTag', {
-        DOCKER_CMD: c.dockerEngineConfig === 'DockerBuildx' ? 'docker buildx build' : 'docker build',
-        DOCKERFILE_FLAG:
-          c.dockerfilePath?.trim() && c.dockerfilePath.trim() !== 'Dockerfile'
-            ? `-f ${c.dockerfilePath.trim()}`
-            : '',
-        TARGET_STAGE_FLAG: c.targetStage?.trim() ? `--target ${c.targetStage.trim()}` : '',
-        CACHE_FLAG: cacheFlag,
-        BUILD_ARGS_FLAGS: buildArgsFlags,
+        DOCKERFILE_PATH: c.dockerfilePath?.trim() || 'Dockerfile',
         IMAGE_REF: `${c.imageName?.trim() || 'myapp'}:${c.imageTag?.trim() || '1.0'}`,
         BUILD_CONTEXT: c.buildContext?.trim() || '.',
       });
@@ -331,7 +314,26 @@ export function getInlineCommand(
       const imgTag = c.imageTag?.trim() || '1.0';
       const fullPath =
         regHost && !repoOrImage.startsWith(regHost) ? `${regHost}/${repoOrImage}` : repoOrImage;
+      const buildArgsFlags = c.buildArgs?.trim()
+        ? c.buildArgs
+            .split(',')
+            .map((a) => a.trim())
+            .filter(Boolean)
+            .map((a) => `--build-arg ${a}`)
+            .join(' ')
+        : '';
+      const cacheFlag =
+        c.buildCache === 'no-cache'
+          ? '--no-cache'
+          : c.buildCache === 'cache-from' && c.cacheRepo?.trim()
+          ? `--cache=true --cache-repo=${c.cacheRepo.trim()}`
+          : '--cache=true';
       return renderTemplate('DockerPush', {
+        DOCKERFILE_FLAG: `--dockerfile=${c.dockerfilePath?.trim() || 'Dockerfile'}`,
+        BUILD_CONTEXT: c.buildContext?.trim() || '.',
+        TARGET_STAGE_FLAG: c.targetStage?.trim() ? `--target=${c.targetStage.trim()}` : '',
+        CACHE_FLAG: cacheFlag,
+        BUILD_ARGS_FLAGS: buildArgsFlags,
         FULL_IMAGE_REF: `${fullPath}:${imgTag}`,
       });
     }
@@ -704,7 +706,7 @@ export function getInlineCommand(
 }
 
 /**
- * Generates step command preview + Jenkins-shared-Library call metadata.
+ * Generates step command preview and Jenkins binding notes.
  * All inline command templates are read from `/inline-commands.json`.
  */
 export function generateStepCommandPreview(
@@ -717,28 +719,11 @@ export function generateStepCommandPreview(
 
   switch (step.type) {
     case 'MavenBuild': {
-      const goals =
-        c.mavenGoals && c.mavenGoals.length > 0 ? c.mavenGoals : ['clean', 'test', 'package'];
       if (!c.mavenGoals || c.mavenGoals.length === 0) {
         missing.push('At least one Maven goal is required');
       }
-      const hasOnlyTest = goals.length > 0 && goals.every((g) => g === 'test');
-      const isCompileOnly =
-        goals.length > 0 &&
-        goals.every((g) => g === 'clean' || g === 'validate' || g === 'compile') &&
-        goals.includes('compile');
       return {
         command,
-        sharedLibraryCall: hasOnlyTest
-          ? `testApp('maven')`
-          : isCompileOnly
-          ? `compileApp('maven')`
-          : `buildApp('maven')`,
-        sharedLibraryFile: hasOnlyTest
-          ? 'vars/testApp.groovy'
-          : isCompileOnly
-          ? 'vars/compileApp.groovy'
-          : 'vars/buildApp.groovy',
         notes: c.repoCredentialsRef
           ? `Repository credentials (${c.repoCredentialsRef}) are injected via Maven settings.xml server binding, never printed on CLI.`
           : undefined,
@@ -756,73 +741,35 @@ export function generateStepCommandPreview(
     }
 
     case 'PythonDependencyInstall':
-      return {
-        command,
-        sharedLibraryCall: `compileApp('python')`,
-        sharedLibraryFile: 'vars/compileApp.groovy',
-        missingRequired: missing,
-      };
     case 'PythonBuild':
     case 'PythonPackageCreation':
-      return {
-        command,
-        sharedLibraryCall: `buildApp('python')`,
-        sharedLibraryFile: 'vars/buildApp.groovy',
-        missingRequired: missing,
-      };
     case 'PythonUnitTests':
-      return {
-        command,
-        sharedLibraryCall: `testApp('python')`,
-        sharedLibraryFile: 'vars/testApp.groovy',
-        missingRequired: missing,
-      };
+      return { command, missingRequired: missing };
+
     case 'PythonPublish':
       return {
         command,
         notes: c.repoCredentialsRef
-          ? `Publish credentials (${c.repoCredentialsRef}) are passed via TWINE_USERNAME / TWINE_PASSWORD or POETRY_HTTP_BASIC env vars.`
+          ? `Publish credentials (${c.repoCredentialsRef}) are passed via NEXUS_USER / NEXUS_PASS or TWINE env vars.`
           : undefined,
         missingRequired: missing,
       };
 
     case 'NpmInstall':
-      return {
-        command,
-        sharedLibraryCall: `compileApp('nodejs')`,
-        sharedLibraryFile: 'vars/compileApp.groovy',
-        missingRequired: missing,
-      };
     case 'NodeBuild':
     case 'NodePackageCreation':
-      return {
-        command,
-        sharedLibraryCall: `buildApp('nodejs')`,
-        sharedLibraryFile: 'vars/buildApp.groovy',
-        missingRequired: missing,
-      };
     case 'NodeUnitTests':
-      return {
-        command,
-        sharedLibraryCall: `testApp('nodejs')`,
-        sharedLibraryFile: 'vars/testApp.groovy',
-        missingRequired: missing,
-      };
+      return { command, missingRequired: missing };
+
     case 'NodePublish': {
-      const regUrl = c.publishRegistry || c.nexusRepoUrl || 'http://localhost:8081';
-      const baseHost = regUrl.replace(/\/repository.*$/, '');
       const credId = (
         c.repoCredentialsRef ||
         c.uploadCredentialsRef ||
-        'nexus-credentials-id'
+        'nexus-credentials'
       ).replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
       return {
         command,
-        sharedLibraryCall: `nexusAuthSetup(nexusUrl: '${baseHost}', credentialsId: '${credId}')`,
-        sharedLibraryFile: 'vars/nexusAuthSetup.groovy',
-        notes: c.repoCredentialsRef
-          ? `Auth token (${c.repoCredentialsRef}) is bound via .npmrc / NPM_TOKEN secret injection.`
-          : undefined,
+        notes: `Auth credentials (${credId}) are injected via Jenkins withCredentials binding, never printed on CLI.`,
         missingRequired: missing,
       };
     }
@@ -831,31 +778,21 @@ export function generateStepCommandPreview(
     case 'TrivyImageScan': {
       const scanType = c.scanType || (step.type === 'TrivyImageScan' ? 'image' : 'fs');
       const target = (c.target || '').trim();
-      const reportName = (c.reportName || '').trim() || `trivy-${scanType}-report.html`;
       if (!target) {
         missing.push('Target is required (e.g., "." for fs or "myapp:1.0" for image)');
       }
-      const displayTarget = target || (scanType === 'image' ? 'myapp:1.0' : '.');
       return {
         command,
-        sharedLibraryCall: `trivyScan(scanType: '${scanType}', target: '${displayTarget}', reportName: '${reportName}')`,
-        sharedLibraryFile: 'vars/trivyScan.groovy',
-        notes:
-          'Mapped directly to Jenkins shared library vars/trivyScan.groovy (scanType, target, reportName).',
+        notes: `Executes inline trivy ${scanType} scan and outputs table report.`,
         missingRequired: missing,
       };
     }
 
     case 'SonarQubeScan': {
       if (!c.projectKey?.trim()) missing.push('Project Key is required');
-      const pName = c.projectName?.trim() || c.projectKey?.trim() || 'my-service';
-      const pKey = c.projectKey?.trim() || 'my-service-key';
       return {
         command,
-        sharedLibraryCall: `SonarAnalysis(projectName: '${pName}', projectKey: '${pKey}')`,
-        sharedLibraryFile: 'vars/SonarAnalysis.groovy',
-        notes:
-          "Mapped to vars/SonarAnalysis.groovy using withSonarQubeEnv('sonar-server') and SonarScanner.",
+        notes: "Runs inside withSonarQubeEnv('sonar-server') using SonarScanner CLI / build plugin.",
         missingRequired: missing,
       };
     }
@@ -863,16 +800,13 @@ export function generateStepCommandPreview(
     case 'QualityGate': {
       if (!c.projectKey?.trim()) missing.push('Project Key is required');
       const abortPipeline = c.failOnQualityGateError !== false;
-      const credId = (c.credentialsRef || c.connectorRef || 'sonar-creds').replace(
+      const credId = (c.credentialsRef || 'sonarqube-token').replace(
         /^<\+secrets\.getValue\("([^"]+)"\)>$/,
         '$1'
       );
       return {
         command,
-        sharedLibraryCall: `QualityGate(abortPipeline: ${abortPipeline}, credentialsId: '${credId}')`,
-        sharedLibraryFile: 'vars/QualityGate.groovy',
-        requiresBackendNote:
-          'Mapped to vars/QualityGate.groovy (waitForQualityGate with abortPipeline & credentialsId).',
+        notes: `Runs waitForQualityGate(abortPipeline: ${abortPipeline}) with SonarQube token '${credId}'.`,
         missingRequired: missing,
       };
     }
@@ -882,9 +816,7 @@ export function generateStepCommandPreview(
       const settingsCfg = c.mavenSettingsXml?.trim() || 'nexus-config';
       return {
         command,
-        sharedLibraryCall: `PublishToNexus(mavenSettingsConfig: '${settingsCfg}', maven: 'maven3')`,
-        sharedLibraryFile: 'vars/PublishToNexus.groovy',
-        notes: `Mapped to vars/PublishToNexus.groovy using withMaven(globalMavenSettingsConfig: '${settingsCfg}', maven: 'maven3').`,
+        notes: `Deploys Maven artifacts via inline mvn CLI with global settings '${settingsCfg}' and Jenkins Nexus credentials.`,
         missingRequired: missing,
       };
     }
@@ -893,7 +825,7 @@ export function generateStepCommandPreview(
       if (!c.nexusRepo?.trim()) missing.push('Nexus Repository is required');
       return {
         command,
-        notes: `Credentials (${c.uploadCredentialsRef || c.repoCredentialsRef || 'Nexus connector secret'}) are injected via Gradle env variables.`,
+        notes: `Credentials (${c.uploadCredentialsRef || c.repoCredentialsRef || 'nexus-credentials'}) are injected via Gradle env variables.`,
         missingRequired: missing,
       };
 
@@ -902,7 +834,7 @@ export function generateStepCommandPreview(
       if (!c.artifactName?.trim()) missing.push('Artifact Name is required');
       return {
         command,
-        notes: `Uses masked credentials from ${c.uploadCredentialsRef || 'Nexus connector'}.`,
+        notes: `Uses masked credentials from ${c.uploadCredentialsRef || 'nexus-credentials'}.`,
         missingRequired: missing,
       };
 
@@ -911,31 +843,19 @@ export function generateStepCommandPreview(
       if (!c.imageTag?.trim()) missing.push('Image Tag is required');
       return {
         command,
-        sharedLibraryCall: `dockerBuild('${c.imageName?.trim() || 'myapp'}', '${c.imageTag?.trim() || '1.0'}')`,
-        sharedLibraryFile: 'vars/dockerBuild.groovy',
         missingRequired: missing,
       };
 
     case 'DockerPush': {
       if (!c.imageName?.trim()) missing.push('Image Name is required');
       if (!c.imageTag?.trim()) missing.push('Image Tag is required');
-      const conn = connectors.find((cn) => cn.identifier === c.registryConnector);
-      const regHost =
-        cleanHost(c.registryUrl?.trim() || conn?.config?.registryUrl) || 'docker.io';
-      const customRepo =
-        c.repository?.trim() && c.repository.trim() !== 'myapp' ? c.repository.trim() : '';
-      const repoOrImage = customRepo || c.imageName?.trim() || c.repository?.trim() || 'myapp';
-      const imgTag = c.imageTag?.trim() || '1.0';
       const credId = (
         c.credentialsRef ||
-        c.registryConnector ||
-        'dockerhub-credentials'
+        'harbor-credentials'
       ).replace(/^<\+secrets\.getValue\("([^"]+)"\)>$/, '$1');
       return {
         command,
-        sharedLibraryCall: `pushImage('${repoOrImage}', '${imgTag}', '${regHost}', '${credId}')`,
-        sharedLibraryFile: 'vars/pushImage.groovy',
-        notes: `Mapped to vars/pushImage.groovy using registry login with credentialsId '${credId}'.`,
+        notes: `Logs into container registry using Jenkins credentialsId '${credId}' before running inline docker push.`,
         missingRequired: missing,
       };
     }
@@ -967,14 +887,8 @@ export function generateStepCommandPreview(
       return { command, missingRequired: missing };
 
     case 'GitCheckout': {
-      const credId = (c.credentialsRef || 'github-creds').replace(
-        /^<\+secrets\.getValue\("([^"]+)"\)>$/,
-        '$1'
-      );
       return {
         command,
-        sharedLibraryCall: `gitCheckout('${c.branch || 'main'}', '${c.repoUrl || '<repoUrl>'}', '${credId}')`,
-        sharedLibraryFile: 'vars/gitCheckout.groovy',
         missingRequired: missing,
       };
     }
@@ -1144,8 +1058,6 @@ export function generateStepCommandPreview(
     case 'ContainerImageBuild':
       return {
         command,
-        sharedLibraryCall: `dockerBuild('${c.imageName || 'llm-serving'}', '${c.imageTag || '1.0.0'}')`,
-        sharedLibraryFile: 'vars/dockerBuild.groovy',
         missingRequired: missing,
       };
 
@@ -1160,3 +1072,4 @@ export function generateStepCommandPreview(
       return { command, missingRequired: missing };
   }
 }
+

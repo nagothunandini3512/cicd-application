@@ -12,6 +12,7 @@ import {
   SonarQubeBranchResult,
 } from '../types/cicd';
 import { generateStepCommandPreview } from '../utils/commandGenerator';
+import { resolveNexusRepoUrl } from '../utils/nexusUrl';
 import { createId } from '../utils/formatters';
 import {
   buildExecutionConfigSnapshot,
@@ -68,11 +69,6 @@ export function generateStepLogs(
     const scanType = c.scanType || (step.type === 'TrivyImageScan' ? 'image' : 'fs');
     const reportName = c.reportName || `trivy-${scanType}-report.html`;
     return [
-      {
-        timestamp: t,
-        level: 'INFO',
-        message: `${prefix}Invoking shared library: ${preview.sharedLibraryCall}`,
-      },
       { timestamp: t, level: 'CMD', message: `${prefix}${preview.command}` },
       { timestamp: t, level: 'INFO', message: `Generated Trivy table report: ${reportName}` },
       { timestamp: t, level: 'SUCCESS', message: `Trivy ${scanType} scan completed cleanly.` },
@@ -398,7 +394,8 @@ export function generateBranchArtifactFromStep(
       artifactType = `Generic ${c.packaging || 'ZIP'}`;
       repository = repo;
       registryType = 'Nexus Maven';
-      pullCommand = `curl -LO ${c.nexusRepoUrl || 'https://nexus.acme-internal.io/repository/' + repo}/${name}-${version}.${(c.packaging || 'zip').toLowerCase()}`;
+      const baseRepoUrl = resolveNexusRepoUrl(c.nexusRepoUrl, repo, undefined, false).replace(/\/+$/, '');
+      pullCommand = `curl -LO ${baseRepoUrl}/${repo}/${name}-${version}.${(c.packaging || 'zip').toLowerCase()}`;
       size = '19.8 MB';
       break;
     }
@@ -476,4 +473,5 @@ export function generateBranchArtifactFromStep(
     },
   };
 }
+
 

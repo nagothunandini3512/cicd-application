@@ -64,6 +64,7 @@ import {
 } from '../types/cicd';
 import { createId, downloadTextFile, formatDuration, formatRelativeTime } from '../utils/formatters';
 import { pipelineToYaml, validateAndParsePipelineYaml } from '../utils/yamlSync';
+import { useAuth } from '../context/AuthContext';
 import {
   generateExecutableJenkinsfile,
   getBuildFileForTool,
@@ -87,6 +88,7 @@ export const PipelineStudioPage: React.FC = () => {
   const activeBranch = branchWildcard ? decodeURIComponent(branchWildcard) : undefined;
 
   const navigate = useNavigate();
+  const { provisionedNexusUrl } = useAuth();
   const {
     state,
     activeProject,
@@ -1519,7 +1521,7 @@ export const PipelineStudioPage: React.FC = () => {
                     />
                   ) : (
                     <YAMLCodeEditor
-                      key={`jf-${effectivePreviewBranch}-${yamlText.length}-${draft.updatedAt}`}
+                      key={`jf-${effectivePreviewBranch}-${yamlText.length}-${draft.updatedAt}-${provisionedNexusUrl}`}
                       value={generateExecutableJenkinsfile(draft, effectivePreviewBranch)}
                       onChange={() => {}}
                       onValidate={() => ({ valid: true, errors: [] })}
@@ -2488,3 +2490,4 @@ export const PipelineStudioPage: React.FC = () => {
     </Layout>
   );
 };
+
