@@ -488,8 +488,7 @@ def _resolve_inline_command(
             c.get("uploadCredentialsRef") or c.get("repoCredentialsRef") or pub.get("credentialsRef"),
             "nexus-credentials",
         )
-        repo_name = re.sub(r'["\
-]', "", str(c.get("nexusRepo") or pub.get("repositoryName") or "maven-releases")).strip()
+        repo_name = re.sub(r'["\r\n]', "", str(c.get("nexusRepo") or pub.get("repositoryName") or "maven-releases")).strip()
 
         if stype == "MavenDeployNexus":
             raw_settings = (c.get("mavenSettingsXml") or "").strip()
