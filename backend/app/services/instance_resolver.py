@@ -16,27 +16,6 @@ class ResolvedJenkinsClientConfig:
     api_token: str
     namespace: str
 
-
-@dataclass
-class ResolvedNexusClientConfig:
-    instance_id: str
-    subscription_id: str
-    service_url: str
-    username: str
-    api_token: str
-    namespace: str
-    status: str = "ACTIVE"
-
-
-@dataclass
-class ResolvedArgoCdClientConfig:
-    instance_id: str
-    subscription_id: str
-    service_url: str
-    api_token: str
-    namespace: str
-
-
 def _assert_active_subscription(db: Session, subscription_id: str) -> Subscription:
     sub = db.query(Subscription).filter(Subscription.id == subscription_id).first()
     if not sub:
@@ -164,22 +143,3 @@ def resolve_nexus_instance_optional(
         namespace=instance.namespace,
         status=instance.status,
     )
-
-
-def resolve_nexus_instance(
-    db: Session,
-    subscription_id: str,
-    require_active: bool = True,
-) -> ResolvedNexusClientConfig:
-    cfg = resolve_nexus_instance_optional(db, subscription_id, require_active=require_active)
-    if not cfg:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Dedicated Nexus instance has not been provisioned for this subscription.",
-        )
-    if not cfg.api_token:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Provisioned Nexus credentials are missing from secret store.",
-        )
-    return cfg

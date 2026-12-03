@@ -488,39 +488,24 @@ def _resolve_inline_command(
             c.get("uploadCredentialsRef") or c.get("repoCredentialsRef") or pub.get("credentialsRef"),
             "nexus-credentials",
         )
+        repo_name = re.sub(r'["\
+]', "", str(c.get("nexusRepo") or pub.get("repositoryName") or "maven-releases")).strip()
+
         if stype == "MavenDeployNexus":
             raw_settings = (c.get("mavenSettingsXml") or "").strip()
             if not raw_settings or raw_settings in ("settings.xml", "nexus-config"):
-                repo_id = (c.get("nexusRepo") or pub.get("repositoryName") or "maven-releases").strip()
-                raw_cmd = _build_maven_settings_shell(raw_cmd, repo_id, raw_settings)
+                raw_cmd = _build_maven_settings_shell(raw_cmd, repo_name, raw_settings)
         elif "NEXUS_NETRC" in raw_cmd:
             raw_cmd = (
                 "NEXUS_NETRC=$(mktemp); trap 'rm -f \"$NEXUS_NETRC\"' EXIT; "
-                "printf 'default login %s password %s\\n' \"$NEXUS_USER\" \"$NEXUS_PASS\" > \"$NEXUS_NETRC\"; "
+                "printf 'default login %s password %s\n' \"$NEXUS_USER\" \"$NEXUS_PASS\" > \"$NEXUS_NETRC\"; "
                 f"{raw_cmd}"
             )
+
         sh_line = _format_sh_line(raw_cmd)
         if cred_id:
             return [
                 f"withCredentials([usernamePassword(credentialsId: '{_escape_single(cred_id)}', usernameVariable: 'NEXUS_USER', passwordVariable: 'NEXUS_PASS')]) {{",
-                f"  {sh_line}",
-                "}",
-            ]
-        return [sh_line]
-
-    if stype == "DockerPush":
-        cont = (pipeline_cfg.get("multibranchConfig") or {}).get("containerization") or {}
-        raw_cmd = _resolve_inline_command(step, branch_cfg, pipeline_cfg, inline_cmds, nexus_base_url=nexus_base_url)
-        sh_line = _format_sh_line(raw_cmd)
-        cred_id = _normalize_jenkins_credential_id(
-            c.get("credentialsRef") or cont.get("credentialsRef"),
-            "harbor-credentials",
-        )
-        reg_url = (c.get("registryUrl") or cont.get("registryUrl") or "docker.io").replace("https://", "").replace("http://", "").rstrip("/")
-        if cred_id:
-            return [
-                f"withCredentials([usernamePassword(credentialsId: '{_escape_single(cred_id)}', usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASS')]) {{",
-                f"  sh 'echo \"$DOCKER_PASS\" | docker login {_escape_single(reg_url)} -u \"$DOCKER_USER\" --password-stdin'",
                 f"  {sh_line}",
                 "}",
             ]

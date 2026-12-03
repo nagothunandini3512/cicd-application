@@ -200,7 +200,8 @@ def _extract_upload_candidates_from_console(console_text: str) -> List[Dict[str,
     has_uploaded_lines = any("uploaded to " in ln.lower() or "uploaded:" in ln.lower() for ln in lines)
     filtered_text = "\n".join(
         ln for ln in lines
-        if not (has_uploaded_lines and ln.lstrip().lower().startswith("[info] uploading to "))
+        if not ln.lstrip().lower().startswith(("[info] downloading from ", "[info] downloaded from ", "downloading:", "downloaded:"))
+        and not (has_uploaded_lines and ln.lstrip().lower().startswith("[info] uploading to "))
     )
     for match in REPO_URL_RE.finditer(filtered_text):
         repo, rel_path = match.group(1), match.group(2).rstrip(".,;)")
@@ -754,7 +755,17 @@ def get_pipeline_build_artifacts_payload(
             "available": nexus_available,
             "status": "ACTIVE" if nexus_available else ("UNAVAILABLE" if nexus_cfg else "NOT_PROVISIONED"),
             "service_url": nexus_url,
-            "ui_url": build_nexus_ui_url(nexus_url) if nexus_url else "",
+            "ui_url": build_nexus_ui_url(
+                nexus_url,
+                repository=(
+                    serialized_items[0]["repository"]
+                    if serialized_items
+                    else next(
+                        (r for r in _configured_nexus_repos(pipeline, branch) if any(nr.get("name") == r for nr in nexus_repos)),
+                        next((nr.get("name") for nr in nexus_repos if nr.get("name") == "maven-snapshots"), None),
+                    )
+                ),
+            ) if nexus_url else "",
             "error": nexus_error,
             "repositories": [
                 {
