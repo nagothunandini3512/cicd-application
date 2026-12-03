@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -176,3 +176,56 @@ class WorkspaceStateRecord(Base):
     infrastructures_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     activities_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class PublishedArtifactRecord(Base):
+    __tablename__ = "published_artifacts"
+    __table_args__ = (
+        UniqueConstraint(
+            "subscription_id",
+            "pipeline_id",
+            "branch",
+            "build_number",
+            "repository",
+            "group_id",
+            "artifact_id",
+            "version",
+            "primary_asset_id",
+            name="uq_published_artifact_build_asset",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(64), primary_key=True, default=lambda: f"art_{uuid.uuid4().hex[:14]}"
+    )
+    subscription_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("subscriptions.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    pipeline_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("pipelines.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    branch: Mapped[str] = mapped_column(String(150), default="main", index=True, nullable=False)
+    build_number: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    commit_sha: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    repository: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    format: Mapped[str] = mapped_column(String(64), default="maven2", nullable=False)
+    group_id: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    artifact_id: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    version: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    resolved_version: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    is_snapshot: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    component_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    asset_ids_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    primary_asset_id: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    primary_artifact_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    packaging: Mapped[str] = mapped_column(String(32), default="JAR", nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    artifact_urls_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    primary_download_url: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
+    checksums_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    assets_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )

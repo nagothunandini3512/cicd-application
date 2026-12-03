@@ -190,7 +190,16 @@ export const PipelineStudioPage: React.FC = () => {
       }
       setSettingsSubTab('branch');
     } else {
-      setStudioTab('visual');
+      if (
+        requestedTab === 'yaml' ||
+        requestedTab === 'logs' ||
+        requestedTab === 'artifacts' ||
+        requestedTab === 'settings'
+      ) {
+        setStudioTab(requestedTab);
+      } else {
+        setStudioTab('visual');
+      }
       setSettingsSubTab('general');
     }
     setDrawerMode(null);
@@ -1128,6 +1137,7 @@ export const PipelineStudioPage: React.FC = () => {
                     { id: 'visual', label: 'Visual', Icon: Eye },
                     { id: 'yaml', label: 'YAML / Jenkinsfile', Icon: Code2 },
                     { id: 'logs', label: 'Logs', Icon: Terminal },
+                    { id: 'artifacts', label: 'Artifacts', Icon: Package },
                     { id: 'settings', label: 'Settings', Icon: Settings },
                   ]
               ).map((t) => {

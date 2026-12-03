@@ -10,6 +10,7 @@ from app.models.pipeline import (
     WebhookDelivery,
     StageTemplateRecord,
     WorkspaceStateRecord,
+    PublishedArtifactRecord,
 )
 from app.models.gitops import (
     GitOpsProject,

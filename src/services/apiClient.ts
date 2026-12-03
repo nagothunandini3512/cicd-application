@@ -147,3 +147,35 @@ export function streamSseEvents(
 
   return () => controller.abort();
 }
+
+
+export async function apiDownload(path: string, fallbackFilename: string): Promise<void> {
+  const headers = new Headers();
+  headers.set('X-Requested-With', 'XMLHttpRequest');
+  if (inMemoryAccessToken) {
+    headers.set('Authorization', `Bearer ${inMemoryAccessToken}`);
+  }
+  const resp = await fetch(resolveApiUrl(path), {
+    method: 'GET',
+    headers,
+    credentials: 'include',
+  });
+  if (!resp.ok) {
+    throw await parseError(resp);
+  }
+  const blob = await resp.blob();
+  const disp = resp.headers.get('content-disposition') || '';
+  const match = disp.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] || fallbackFilename || 'artifact.bin';
+  const url = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
